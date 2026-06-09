@@ -1,0 +1,9 @@
+bin/
+outputs/
+plots/
+results/
+*.log
+*.tmp
+*.npz
+*.nsys-rep
+*.sqlite

@@ -1,0 +1,8 @@
+valid_cases=3
+invalid_cases=3
+faiss_valid_pass=3/3
+cuvs_valid_pass=3/3
+source_valid_pass=3/3
+faiss_invalid_detect=1/3
+cuvs_invalid_detect=1/3
+source_invalid_detect=3/3

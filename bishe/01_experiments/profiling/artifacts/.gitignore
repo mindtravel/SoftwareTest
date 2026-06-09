@@ -1,0 +1,3 @@
+# Profiling outputs (perf.data, reports); keep directory in tree
+*
+!.gitignore

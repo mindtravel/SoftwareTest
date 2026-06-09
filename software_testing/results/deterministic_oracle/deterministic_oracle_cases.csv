@@ -1,0 +1,7 @@
+case,label,category,expected_valid,faiss_style_pass,cuvs_style_pass,source_consistency_pass,faiss_detected,cuvs_detected,source_detected
+exact_match,Valid: exact match,valid,1,1,1,1,0,0,0
+cutoff_tie_alternative,Valid: cutoff tie,valid,1,1,1,1,0,0,0
+tie_permutation,Valid: tie reorder,valid,1,1,1,1,0,0,0
+kv_mismatch_same_distance,Bug: idx/dist mismatch,invalid,0,1,1,0,1,1,0
+duplicate_idx,Bug: duplicate idx,invalid,0,0,0,0,0,0,0
+wrong_id_near_distance,Bug: distance-only false pass,invalid,0,1,1,0,1,1,0

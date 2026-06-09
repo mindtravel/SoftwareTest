@@ -1,0 +1,7 @@
+cpu_fine_combo_id,fine_combo_name,series_name,batch_size,n_probes,n_clusters,rpq_kernel_version,rpq_global_k,gpu_ms,cpu_fine_ms,coarse_search_ms,probe_metadata_ms,query_preprocess_ms,qps,recall,build_pq_ms,norm_gpu_ms_vs_fp32_avx_cluster_dynamic
+8,u8_cluster_dynamic_numa,IVFFlat u8,256.0,16.0,131072.0,,,9.03004,5.86673,2.97385,0.135006,0.0287686,1107420.0,0.74329,,
+8,u8_cluster_dynamic_numa,IVFFlat u8,256.0,32.0,131072.0,,,15.0481,11.7522,3.06292,0.14209,0.0339299,664537.0,0.84098,,
+8,u8_cluster_dynamic_numa,IVFFlat u8,256.0,64.0,131072.0,,,24.8056,21.2308,3.27916,0.152474,0.0420761,403134.0,0.91155,,
+8,u8_cluster_dynamic_numa,IVFFlat u8,256.0,128.0,131072.0,,,41.6863,37.4817,3.79865,0.167862,0.0504529,239887.0,0.95724,,
+8,u8_cluster_dynamic_numa,IVFFlat u8,256.0,256.0,131072.0,,,72.0191,65.3241,6.20173,0.171963,0.0554798,138852.0,0.9833,,
+8,u8_cluster_dynamic_numa,IVFFlat u8,256.0,512.0,131072.0,,,110.64,99.3874,10.6355,0.187658,0.0569443,90383.1,0.99438,,

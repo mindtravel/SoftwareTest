@@ -1,0 +1,4 @@
+timepoint_index,timepoint,active_insert_n,active_delete_n,gt_path
+0,0,0,0,tests/results/update_workload/spacev1b_querycopy_delete_smoke/gt/gt_t0000.ibin
+1,1,1000,1000,tests/results/update_workload/spacev1b_querycopy_delete_smoke/gt/gt_t0001.ibin
+2,2,10000,10000,tests/results/update_workload/spacev1b_querycopy_delete_smoke/gt/gt_t0002.ibin

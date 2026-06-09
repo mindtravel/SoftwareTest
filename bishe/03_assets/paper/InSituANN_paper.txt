@@ -1,0 +1,1824 @@
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector
+Search via Hardware-Aware Stage Placement
+Yuemeng Xu∗
+
+Zongxi Liu∗
+
+Junyu Long
+
+Peking University
+Beijing, China
+
+Peking University
+Beijing, China
+
+Peking University
+Beijing, China
+
+Yiming Huang
+
+Jiachen Xu
+
+Dongyuan Yu
+
+Peking University
+Beijing, China
+
+Peking University
+Beijing, China
+
+Peking University
+Beijing, China
+
+Yangyujia Wang
+
+Jiarui Guo
+
+Tong Yang
+
+Peking University
+Beijing, China
+
+Peking University
+Beijing, China
+
+Peking University
+Beijing, China
+
+ABSTRACT
+Approximate nearest neighbor search (ANNS) over billion-scale
+vector datasets is a key component of modern retrieval systems,
+including LLM and RAG applications. Because such datasets often
+exceed the memory capacity of a single GPU, practical systems typically store vectors in host memory while using GPUs to accelerate
+query processing. However, existing GPU-centric heterogeneous designs can suffer from a mismatch between the fine-search workload
+and accelerator execution. Candidate evaluation over host-resident
+vectors has limited data reuse; offloading this stage to the GPU
+therefore introduces substantial PCIe traffic and can make data
+movement, rather than computation, the dominant bottleneck.
+We propose InSituANN, a hardware-aware IVF-based ANNS
+engine that reduces cross-device data movement through stageaware computation placement. InSituANN executes the computeintensive coarse-search stage on the GPU using batched GEMMbased distance computation, while performing memory-bandwidthbound candidate evaluation in situ on multi-core CPUs with SIMDvectorized kernels. This design avoids bulk transfers of base-vector
+payloads over PCIe during query processing, limiting interconnect
+traffic mainly to query vectors and compact metadata. InSituANN
+further supports residual-PQ pruning to reduce host-memory traffic
+before exact re-ranking. Experiments on billion-scale datasets show
+that InSituANN improves end-to-end throughput by up to 700×
+over a heterogeneous IVF baseline under our evaluated settings,
+while using a single GPU at query time. Compared with graphbased indexes, InSituANN achieves competitive recall–throughput
+trade-offs with substantially lower index construction cost.
+Our code is avaliable at https://github.com/mindtravel/InSituANN
+
+1
+
+INTRODUCTION
+
+Vector search has become a core operator in modern data systems, supporting retrieval-augmented generation [1, 2], recommendation [3, 4], semantic search [5], and multimodal retrieval [6].
+Given a query embedding, a vector search engine retrieves the
+most similar vectors from a large collection [7–11]. To enable massive query acceleration over such datasets, it is common practice
+∗ These authors contributed equally to this work.
+
+to construct an index to perform approximate nearest-neighbor
+search (ANNS) [12–17], trading a small amount of accuracy.
+The ANNS landscape has been driven by diverse algorithmic
+paradigms. Among them, graph-based indexes, such as HNSW, have
+become a dominant choice for high-recall ANNS due to their strong
+empirical recall-latency trade-offs on large-scale datasets and system benchmarks [14, 18–26]. However, this query-time efficiency
+comes at a severe operational cost: building proximity graphs at
+the billion scale involves irregular memory accesses, large auxiliary memory overhead for graph edges and construction-time data
+structures, and computationally prohibitive graph traversals. Consequently, index construction or rebuilding can take days [21, 27],
+fundamentally violating the data freshness and agility requirements
+of dynamic RAG environments.
+In contrast, the Inverted File (IVF) index presents a fundamentally
+more scalable and system-friendly alternative [28–30]. By partitioning the dataset into clusters using 𝑘-means [31], IVF decomposes
+the search process into two distinct stages: a coarse search over
+the cluster centroids and a fine search over the base vectors within
+the activated clusters. This flat structure facilitates efficient query
+batching [32] and significantly simplifies index construction. When
+accelerated by modern GPU-based 𝑘-means algorithms [8, 9, 33, 34],
+IVF is particularly well-suited for vector databases that require frequent rebuilds. In our CPU-only build experiment under the same
+hardware environment, the IVF-based RUMMY [32] index builds
+about one order of magnitude faster than DiskANN.
+To accelerate billion-scale IVF search, modern systems increasingly map batched IVF coarse search to GPUs, exploiting its dense
+and highly parallel query–centroid distance computation [29].
+However, storing billion-scale vector collections entirely in GPU
+memory is often impractical [29, 32, 35]. For example, SIFT1B
+dataset [36]. require 512 GB in float32 and 128 GB even under
+8-bit storage, before accounting for vector identifiers, IVF list structures, index metadata, and runtime buffers As a result, practical
+billion-scale systems commonly adopt heterogeneous CPU–GPU
+designs, in which the full base vectors or compressed vector codes
+are persistently stored in host DRAM, while GPUs are used to
+accelerate compute-intensive stages such as distance evaluation,
+candidate filtering, and re-ranking [32, 37, 38].
+
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+However, we observe a fundamental architectural mismatch in
+existing heterogeneous vector databases. Prevalent GPU-centric
+systems (e.g., FAISS-GPU [29]) attempt to offload as much of the
+query pipeline as possible to the accelerator. While this benefits
+the coarse-search stage, applying the same GPU-centric strategy to
+fine search can be inefficient. Fine search consists of scanning large
+contiguous memory regions of candidate vectors, an operation with
+notoriously low arithmetic intensity [39]. When offloaded, the system is forced to pump gigabytes of base vectors across the PCIe
+interconnect just to perform trivial distance comparisons on the
+GPU. Consequently, at the billion scale, GPU-assisted ANN
+search ceases to be compute-bound and becomes critically
+bottlenecked by PCIe data movement. The limited PCIe bandwidth (tens of GB/s) starves the massive GPU compute engines
+(tens of TFLOPS), making cross-device data movement a dominant
+bottleneck [40].
+This observation motivates a key system design principle: computation should be decoupled across algorithmic stages and placed
+according to the hardware characteristics of each stage. Computeintensive stages are better suited to accelerators, while memorybandwidth-bound stages should be executed in situ, close to the
+memory or storage location where the data resides, to minimize
+costly PCIe data movement.
+Guided by this principle, we propose InSituANN, a heterogeneous IVF-based ANNS engine that alleviates the PCIe bottleneck
+via stage-aware computation placement. InSituANN decomposes
+the IVF search pipeline and maps each stage to the most suitable
+processing substrate:
+• GPU Coarse Search: The dense, high-arithmetic-intensity
+query-centroid distance computation is mapped to the GPU,
+fully utilizing Tensor Core-accelerated dense matrix multiplications (GEMMs).
+• CPU In-Situ Fine Search: Instead of moving base vectors
+to the GPU, the memory-bound candidate scan is executed
+entirely in-situ on the host CPU. By leveraging contiguous
+storage, query tiling, and multi-core computation, the CPU
+acts as a high-bandwidth streaming engine.
+Under this architecture, the PCIe interconnect primarily carries
+lightweight query vectors and compact probe descriptors, such as
+the IDs of the selected IVF clusters. Because base vectors remain
+resident in host memory and are accessed by CPU-side stages,
+InSituANN avoids bulk transfers of base-vector payloads over PCIe
+during query processing, making query-time PCIe traffic largely
+independent of the probed candidate-list size.
+However, exact CPU fine search still needs to scan full base vectors from host DRAM for all candidates in the probed IVF lists,
+which can dominate latency as the system probes more clusters.To
+reduce this cost, InSituANN uses Product Quantization(PQ) [41]
+to prune candidates before exact re-ranking. During index construction, each base vector is represented by a compact PQ code
+for its residual with respect to the assigned IVF centroid, and the
+codes are stored in the same cluster-reordered layout as the original
+vectors. During query processing, InSituANN scans these compact
+PQ codes to estimate candidate distances, keeps only a small set of
+promising candidates, and then performs exact re-ranking on the
+corresponding original vectors.
+
+Yuemeng Xu, Zongxi Liu et al.
+
+In the GPU version, InSituANN further offloads PQ-based candidate pruning on the GPU. After coarse search selects the clusters
+to probe, the GPU scans the corresponding residual PQ codes and
+keeps a small set of promising candidates. Only the candidate IDs
+are sent back to the CPU, which then computes exact distances
+over the original host-resident vectors for final re-ranking. This
+avoids scanning full vectors during pruning and reduces PCIe traffic
+by moving compact candidate metadata, rather than large vector
+payloads.
+In summary, this paper makes the following contributions:
+• Hardware-Aware Architecture: We identify PCIe data
+movement as a key bottleneck in GPU-centric IVF search
+for datasets beyond GPU memory, and propose InSituANN,
+a heterogeneous IVF-based ANNS engine. InSituANN decomposes the search pipeline across algorithmic stages and
+places compute-intensive stages on the GPU while executing
+data-intensive stages close to host-resident vectors, thereby
+avoiding bulk base-vector transfers over PCIe during query
+processing.
+• Cross-Device Search Optimizations: We optimize the heterogeneous IVF pipeline across both GPU and CPU stages.
+On the GPU, InSituANN accelerates coarse search with an
+exact Top-𝐾 design and supports PQ-based candidate pruning. On the CPU, InSituANN provides both exact-vector and
+residual-PQ fine-search backends to trade off memory traffic,
+latency, and recall. These optimizations reduce stage-level
+overhead and improve end-to-end throughput across different batch sizes and recall targets.
+• Billion-Scale Performance: Extensive evaluations on
+billion-scale datasets show that InSituANN improves query
+throughput by up to 60× over the heterogeneous baseline
+RUMMY [32] under our evaluated settings, while retaining
+the simple and efficient index-construction pipeline of IVF.
+• Revisiting IVF at Billion Scale: We provide a systematic
+evaluation of hardware-aware IVF search against state-ofthe-art graph-based indexes, including PilotANN [22]. Our
+results show that, with appropriate cross-device placement
+and pruning, IVF can achieve competitive recall–throughput
+trade-offs at billion scale, while offering substantially lower
+index memory overhead and faster index construction than
+graph-based alternatives.
+
+2 BACKGROUND
+2.1 Approximate Nearest Neighbor Search and
+the IVF Index
+Let X denote a dataset of 𝑁 vectors in R𝑑 . Given a query vector
+𝑞 ∈ R𝑑 and a distance metric dist(𝑞, 𝑥) (for example, Euclidean
+distance or inner product), the exact 𝐾-nearest neighbor (KNN)
+search seeks to identify a subset G𝑞 ⊂ X of size 𝐾 that minimizes
+the total distance from 𝑞:
+∑︁
+G𝑞 = arg min
+dist(𝑞, 𝑥)
+(1)
+S ⊂ X,| S |=𝐾 𝑥 ∈ S
+
+By constructing an efficient index, Approximate Nearest Neighbor Search (ANNS) achieves significant query acceleration in practical systems [7–11]. It retrieves an approximate candidate set A𝑞
+
+
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector Search via Hardware-Aware Stage Placement
+
+(|A𝑞 | = 𝐾), offering minimal accuracy loss in exchange for substantial gains in latency and throughput.
+To evaluate an ANNS system rigorously, the following core metrics are formally defined:
+• Search Quality (Recall@𝑲 ): Recall quantifies the proportion of true nearest neighbors recovered by the approximate
+algorithm. Given a query workload Q, the average Recall@𝐾
+is expressed as:
+1 ∑︁ |G𝑞 ∩ A𝑞 |
+Recall@𝐾 =
+(2)
+|Q|
+𝐾
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+vectors into compact representations. PQ divides each vector into
+disjoint low-dimensional sub-vectors and quantizes each subspace
+independently.
+Product Quantization and Codebooks. Formally, a vector
+𝑥 ∈ R𝑑 is split into 𝑀 sub-vectors: 𝑥 = [𝑥 (1) , 𝑥 (2) , . . . , 𝑥 (𝑀 ) ],
+where 𝑥 (𝑚) ∈ R𝑑/𝑀 . Each subspace has a codebook C (𝑚) =
+{𝑐 1(𝑚) , . . . , 𝑐 𝐾(𝑚) } trained via 𝑘-means clustering [31]. Each subvector is encoded by the nearest centroid index:
+PQ(𝑥) = (𝑖 1, . . . , 𝑖 𝑀 ),
+
+𝑖𝑚 = arg min dist(𝑥 (𝑚) , 𝑐 𝑗(𝑚) )
+
+(4)
+
+𝑗 ∈ {1,...,𝐾 }
+
+𝑞∈ Q
+
+where G𝑞 denotes the ground-truth neighbor set and A𝑞
+represents the approximate result set.
+• Throughput (QPS): Throughput measures the system’s
+capacity under batched or concurrent workloads. We use
+QPS(Query Per Second) to represent the throughput of a
+syestem. For a total end-to-end execution time 𝑇total (in seconds) to process query set Q, QPS is given as:
+QPS =
+
+|Q|
+𝑇total
+
+(3)
+
+• Latency (ms): The total response time for a single query.
+In latency-sensitive deployments, both median latency (𝑃50 )
+and tail latencies (e.g., 𝑃95 , 𝑃99 ) are reported to assess performance stability.
+Among mainstream ANNS approaches, the inverted file (IVF)
+index [13, 28, 41, 42] is favored for its structured form and hardwareefficient execution pattern. During index construction, IVF partitions X into 𝑁𝐶 clusters (configured via the nlist parameter) using algorithms such as 𝑘-means [31]. Each cluster is represented
+by a centroid, and vectors are assigned to their nearest centroid
+and stored in respective inverted lists. Practically, vectors are reordered by cluster ID to create contiguous memory regions, enabling bandwidth-efficient sequential scans during search.
+This index design decomposes query processing into two stages:
+• Coarse Search: The query 𝑞 is compared against all 𝑁𝐶
+centroids to identify the top-𝑃 nearest clusters (the nprobe
+parameter). For batched queries, this stage corresponds to
+dense matrix multiplication (GEMM), exhibiting high parallelism—well suited for GPUs [29].
+• Fine Search: The system scans all vectors from the selected
+𝑃 inverted lists to determine the global top-𝐾 neighbors. This
+process is memory-bound, dominated by bandwidth usage
+rather than computation [39].
+These two stages differ substantially in computation patterns:
+coarse search is compute-intensive and GPU-friendly, while fine
+search is memory-intensive and benefits from local CPU access.
+
+2.2
+
+Product Quantization for IVF Search
+
+Although IVF reduces the search space significantly by limiting
+probes, fine search often still scans millions of vectors. Maintaining
+them at full precision (e.g., float32) demands large memory
+capacity and causes severe bandwidth overhead, making memory
+access the principal bottleneck [43].
+To mitigate this issue, vector quantization methods—particularly
+Product Quantization (PQ) [41, 44–47] —are used to compress
+
+When 𝐾 = 256, each sub-code index requires one byte, so each PQ
+code requires 𝑀 bytes. For example, compressing a 128-dimensional
+float32 vector with 𝑀 = 16 reduces the vector payload from
+128 × 4 = 512 bytes to 16 bytes, corresponding to a theoretical 32×
+reduction, excluding vector identifiers, codebooks, IVF metadata,
+and runtime buffers [41].
+Asymmetric Distance Computation (ADC). During search,
+distances between query 𝑞 and compressed vectors are approximated by ADC [48]. A query-specific look-up table (LUT) of size
+𝑀 × 𝐾 precomputes distances:
+LUT[𝑚, 𝑗] = dist(𝑞 (𝑚) , 𝑐 𝑗(𝑚) )
+
+(5)
+
+Approximate distances are then aggregated via code indices:
+˜
+dist(𝑞,
+𝑥) =
+
+𝑀
+∑︁
+
+LUT[𝑚, 𝑖𝑚 ]
+
+(6)
+
+𝑚=1
+
+Residual Product Quantization. In IVF-based systems, PQ
+often encodes the residual 𝑟 (𝑥) = 𝑥 −𝑐 (𝑥) rather than the raw vector.
+At search time, the query residual 𝑟 (𝑞, 𝑐) = 𝑞 −𝑐 is used to construct
+the LUT. This improves precision since the coarse centroid captures
+global structure, and PQ encodes finer local details [28, 49, 50].
+Hardware Implications. ADC transforms fine search from a
+floating-point intensive operation to a lightweight memory-bound
+LUT-based scan [51]. This structure favors CPUs with high memory bandwidth and large caches, minimizing PCIe data transfer
+overhead [38].
+
+2.3
+
+Hardware Specialization and the PCIe
+Bottleneck
+
+The two-stage IVF design exhibits distinct hardware behavior:
+coarse search is compute-intensive, while fine search is memorybound [38]. Coarse computation suits GPUs, whereas fine search
+aligns better with CPUs offering large DRAM capacity and efficient
+SIMD support [38].
+Recent GPU-oriented pipelines (e.g., RUMMY [32]) execute both
+stages on GPUs while storing vectors in host memory. This introduces the PCIe bottleneck: transferring candidates over PCIe is severely bandwidth-limited [40]. While GPUs provide tens of TFLOPS,
+PCIe only delivers tens of GB/s, making data movement dominant
+in cost. Conversely, modern CPUs (e.g., DDR5) offer higher local
+bandwidth, executing fine searches more efficiently [37].
+We further examine query access distribution across clusters. As
+shown in Figure 1, vector accesses exhibit near-diagonal patterns
+under varied refine ratios, implying weak locality. Consequently,
+caching hot vectors does not meaningfully reduce PCIe traffic [40].
+
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+Yuemeng Xu, Zongxi Liu et al.
+
+Figure 1: IVF vector access distribution on SIFT100M under different refine ratios. Curves near the diagonal reveal weak
+locality and limited data reuse during fine search.
+Therefore, enhancing performance requires both computational
+acceleration and optimization of cross-device data transfer, ensuring each stage executes on the hardware best suited for its bottleneck [32, 38, 40].
+
+3
+
+INSITUANN OVERVIEW
+
+InSituANN is a heterogeneous IVF-based ANNS engine designed
+around stage-aware computation placement [29, 41]. Unlike GPUcentric pipelines that move candidate vectors across PCIe for GPUside fine search [32], InSituANN keeps base vectors in host memory
+and executes memory-bound fine search in situ, while using the
+GPU for compute-intensive centroid search. This design avoids
+bulk base-vector transfers during query processing and limits PCIe
+traffic mainly to query vectors, selected cluster IDs, and compact
+candidate metadata. To better balance all stages and reduce endto-end latency, InSituANN uses a finer IVF partitioning, which
+shortens inverted lists and shifts more work to the GPU-friendly
+coarse-search stage.
+
+3.1
+
+System Architecture
+
+Index builder. The offline builder trains IVF centroids, assigns
+each base vector to its nearest centroid, and stores vectors in clustermajor order. Each inverted list is represented as a contiguous range
+with metadata such as its offset, length, and vector identifiers. For
+PQ-enabled backends, the builder additionally trains residual PQ
+codebooks and encodes each vector residual into a compact sequence of sub-codeword indices [41].
+GPU coarse-search engine.The centroid matrix is kept in GPU
+memory. For each query batch, the GPU computes distances to all
+IVF centroids and selects a fixed number of closest clusters for each
+query. Only compact probe metadata, such as selected cluster IDs
+and scores, is returned to the host.
+Fine-search engine. The full base vectors remain in host DRAM
+and are accessed by the fine-search engine during candidate evaluation and final verification. Given the probed IVF lists, the engine
+scans the corresponding host-resident data in situ to identify the
+final nearest-neighbor candidates. Depending on the configured
+search mode, it either evaluates distances directly over the original
+vectors or first uses compact residual PQ codes to prune the candidate set. In all cases, final results are produced by exact distance
+computation over host-resident original vectors; PQ-based modes
+
+only change how the candidates selected for exact verification are
+obtained.
+InSituANN maps IVF stages according to their computational
+and data-access characteristics: dense centroid search is executed on
+the GPU, whereas full-vector evaluation is performed close to hostresident data. This stage-aware placement reduces cross-device
+data movement.
+
+3.2
+
+Query Processing Workflow
+
+As shown in Figure 2, given a batch of queries, InSituANN executes the IVF pipeline as a stage-aware heterogeneous workflow.
+• Query batching and GPU transfer. InSituANN groups incoming queries into batches and uses each batch as the basic
+unit for GPU coarse search. Batching amortizes host–device
+transfer and kernel-launch overhead, and exposes enough
+parallelism for dense query–centroid distance computation.
+The batched queries are then copied to GPU memory and
+processed together against the resident centroid matrix.
+• GPU coarse search. The GPU evaluates query–centroid
+distances against the resident centroid matrix and selects a
+fixed number of closest IVF clusters for each query. This stage
+returns compact probe metadata, such as selected cluster IDs
+and scores, rather than any base vectors.
+• Probe-list lookup. On the host, the returned cluster IDs
+are translated into contiguous inverted-list ranges using the
+cluster-offset metadata produced during index construction.
+These ranges define the fine-search work for each query or
+query tile.
+• Fine search and candidate pruning. InSituANN supports
+three fine-search backends. The Exact-CPU backend scans
+the selected host-resident vectors in situ and computes exact
+distances using AVX-based SIMD kernels [52]. The PQ-CPU
+backend performs residual-PQ pruning on the CPU to reduce
+the number of vectors that require exact re-ranking. The PQGPU backend moves this residual-PQ pruning step to the
+GPU and transfers only a bounded candidate set back to the
+CPU. In all backends, the final results are produced by exact
+re-ranking over the retained original host-resident vectors.
+We detail these backend-specific optimizations in Section 4.
+
+
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector Search via Hardware-Aware Stage Placement
+
+HOST
+
+4
+
+Multi-core
+CPU
+
+CPU cores
+
+CPU cores
+
+…
+
+6
+Distance Calculation Distance Calculation
+
+5 (GEMV)
+
+(GEMV)
+
+…
+
+Distance Calculation
+(GEMV)
+
+Sort Final
+Topk
+
+1
+
+Query
+Vectors
+
+Memory
+
+NUMA
+Node 1
+
+NUMA
+Node 2
+
+…
+
+GPU
+
+PCIe
+
+Fine Search
+Metadata
+
+CPU cores
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+HBM
+
+C1
+C2
+C3
+C4
+...
+Cn
+Cluster
+Centers
+
+NUMA
+Node N
+
+Kernel
+
+2
+
+Tensor Core
+
+Distance
+Calculation
+(GEMM)
+
+CUDA Core
+
+3
+
+Sort
+
+Figure 2: Overview of the InSituANN query processing pipeline.
+
+4
+
+OPTIMIZATIONS
+
+After separation, the remaining costs come from three parts of
+the pipeline: candidate pruning, GPU coarse search, and CPU-side
+exact fine search. We therefore optimize each part according to its
+dominant bottleneck.
+Fine-search backend terminology. We use the following backend names consistently throughout the paper.
+• The Exact-CPU backend denotes in-situ fine search that scans
+original host-resident vectors and computes exact distances
+directly on the CPU.
+• The PQ-CPU backend denotes CPU-side residual-PQ candidate pruning: the CPU first scans compact residual PQ codes
+to retain a bounded candidate set, and then performs exact
+re-ranking over the retained original vectors.
+• The PQ-GPU backend denotes GPU-side residual-PQ candidate pruning: compact residual PQ codes are scanned on the
+GPU, and only the selected candidate identifiers are transferred to the CPU for exact re-ranking. In both PQ backends,
+PQ is used only for pruning; the final ranking is computed
+using exact distances over the retained original vectors.
+
+4.1
+
+PQ-Based Candidate Pruning
+
+Exact CPU fine search can become expensive when the probed
+IVF lists contain many candidates. To reduce this cost, InSituANN
+uses residual product quantization as a candidate-pruning layer
+before exact re-ranking. Instead of scanning full vectors for all
+candidates, the system first scans compact residual PQ codes, keeps
+a bounded set of promising candidates, and then computes exact
+distances only for those retained candidates.
+Residual-PQ encoding. For each base vector 𝑥, InSituANN
+stores a Product Quantization (PQ) code for its residual vector
+𝑥 −𝑐 (𝑥), where 𝑐 (𝑥) is the IVF centroid assigned to 𝑥. This separates
+the coarse centroid component from the remaining within-cluster
+offset, so PQ is applied to the residual rather than directly to the
+original vector. The residual PQ codes are stored in the same clustermajor order as the reordered base vectors, making the codes of
+each IVF list contiguous in memory. The index also stores the
+PQ codebooks and the per-list offset/length metadata needed to
+locate the residual codes of each probed cluster. During search, PQ
+pruning returns candidate positions in the reordered layout; these
+positions are used to read the corresponding original vectors for
+
+exact re-ranking and are finally mapped back to original vector
+identifiers.
+PQ-CPU backend. In the PQ-CPU backend, residual-PQ pruning is performed over host-resident PQ codes. For each query 𝑞
+and each probed centroid 𝑐, InSituANN forms the residual query
+𝑞 − 𝑐 and builds ADC lookup tables against the PQ codebooks. The
+CPU then scans the residual PQ codes in the selected IVF lists and
+accumulates approximate distances from the lookup tables. These
+approximate distances are used only for pruning: the backend retains a bounded set of promising candidate identifiers rather than
+treating PQ distances as final answers. The CPU then fetches the
+corresponding original host-resident vectors and computes exact
+distances to produce the final top-𝐾 results over the retained candidates. Thus, PQ-CPU reduces the amount of full-vector distance
+computation while keeping the final re-ranking step exact over the
+retained candidate set.
+PQ-GPU backend. The PQ-GPU backend further offloads
+residual-PQ pruning from the CPU to the GPU. As shown in Figure 3, GPU coarse search first identifies the probed IVF clusters for
+each query. The GPU then scans the corresponding residual PQ
+codes using ADC and maintains a bounded candidate set for each
+query through hierarchical candidate selection and merging. Only
+compact candidate metadata, such as candidate identifiers and optional approximate scores, is transferred back to the CPU. The CPU
+then performs exact re-ranking over the corresponding original
+host-resident vectors. This backend reduces CPU-side scan work
+and keeps query-time PCIe traffic dominated by compact metadata
+rather than base-vector payloads or large intermediate candidate
+lists.
+
+4.2
+
+GPU Coarse-Search Optimizations
+
+The coarse-search stage computes distances between a query
+batch and all IVF centroids, then selects the top-𝑃 clusters for each
+query. Because this stage is dense and compute-intensive, InSituANN keeps it entirely on the GPU.
+• GEMM-based coarse search. InSituANN stores IVF centroids as a dense GPU-resident matrix and computes query–
+centroid distances using batched matrix multiplication. Let
+𝑄 ∈ R𝐵×𝑑 be a batch of 𝐵 queries and 𝐶 ∈ R𝑁𝐶 ×𝑑 be the
+centroid matrix. The GPU first computes the inner-product
+matrix
+𝑆 = 𝑄𝐶 ⊤,
+
+(7)
+
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+Yuemeng Xu, Zongxi Liu et al.
+
+GPU
+Kernel
+
+HOST
+Multicore-CPU
+
+7
+
+Rerank
+Final Topk
+
+Memory
+
+original
+base vectors
+
+1
+
+PCIe
+Query
+Vectors
+
+Global
+Candidates
+
+3
+
+Candidate Pruning
+
+2
+
+Coarse
+Search
+
+local
+candidate
+
+ADC scan
+
+candidate
+clusters
+metadata
+
+chunk 1
+local
+candidate
+
+ADC scan
+
+6
+
+Final
+Merge
+
+local
+candidate
+
+ADC scan
+
+local
+candidate
+
+ADC scan
+
+local
+candidate
+
+chunk C
+
+...
+
+ADC scan
+
+4 Group
+
+local
+candidate
+
+local
+
+... ADC scan candidate
+... chunk 2 ...
+
+local
+candidate
+
+chunk C
+cluster 1
+
+ADC scan
+
+local
+candidate
+
+chunk c
+cluster 2
+
+Merge
+
+HBM
+
+ADC scan
+
+chunk 1
+
+chunk 2
+
+...
+
+chunk 2
+
+5
+
+ADC scan
+
+chunk 1
+
+Group
+Merge
+
+cluster P
+
+Group
+Merge
+
+residual PQ codes + codebooks
+
+Figure 3: Overview of the InSituANN PQ-GPU query processing pipeline.
+where 𝑆𝑖 𝑗 = 𝑞𝑖⊤𝑐 𝑗 . For L2 search, squared distances are recovered as
+𝐷𝑖 𝑗 = ∥𝑞𝑖 − 𝑐 𝑗 ∥ 22 = ∥𝑞𝑖 ∥ 22 + ∥𝑐 𝑗 ∥ 22 − 2𝑆𝑖 𝑗 .
+
+(8)
+
+Here, centroid norms can be precomputed, while query
+norms are computed once per batch. The GPU then selects
+the closest centroids for each query from 𝐷. This formulation turns coarse search into a dense, batched operation that
+is well matched to GPU execution.
+• GPU-side probe selection. After computing query–
+centroid distances, InSituANN performs Top-𝑃 selection directly on the GPU to identify the closest IVF clusters for each
+query. [53] This avoids transferring the full query–centroid
+distance matrix to the host and reduces host–device synchronization. The GPU returns only compact probe metadata,
+such as selected cluster IDs and scores.
+• Finer IVF partitioning. At billion scale, InSituANN uses a
+finer IVF partitioning with more coarse clusters, which reduces the average length of each inverted list. This changes
+the cost balance of IVF search in a way that matches our
+heterogeneous design: the CPU fine-search stage scans fewer
+candidate vectors from host memory, while the additional
+centroid comparisons are handled by the GPU coarse-search
+stage as dense batched distance computation. Since fine
+search is dominated by streaming base vectors or PQ codes
+from memory, shorter lists reduce memory traffic, cache
+pressure, and the amount of exact or approximate distance
+evaluation per query.
+Finer partitioning also improves the precision of coarse routing. For a fixed probe budget, each probed list covers a
+smaller region of the vector space, reducing the number of
+less relevant candidates scanned during fine search. Alternatively, the system can probe more clusters to improve recall
+while keeping the total number of scanned candidates controlled, because each individual list is shorter. Overall, this
+improves the recall–throughput trade-off by moving more
+regular centroid work to the GPU and reducing memorybound fine-search work on the CPU.
+
+4.3
+
+Exact Fine-Search Optimizations
+
+The Exact backend serves as the in-situ exact fine-search path.
+Its bottleneck is mainly host-memory bandwidth rather than arithmetic throughput, so InSituANN optimizes the CPU stage around
+locality, SIMD execution, and parallel scan scheduling.
+• Cluster-major memory layout. Base vectors are reordered
+by IVF cluster and stored as contiguous inverted lists. Once
+the GPU returns the selected cluster IDs, the CPU can translate them into contiguous memory ranges and scan them sequentially. This layout improves memory locality and avoids
+scattered accesses during fine search.
+• SIMD-vectorized distance kernels. The CPU fine-search
+engine uses SIMD-vectorized kernels to compute exact L2
+distances over host-resident vectors. Each worker scans the
+selected IVF lists sequentially and evaluates candidate distances by processing multiple vector elements per instruction. This reduces per-vector computation overhead during
+large memory-bound scans while preserving exact distance
+evaluation over the stored vector representation. Since InSituANN keeps full-vector exact evaluation on the CPU,
+efficient SIMD distance kernels are essential for sustaining
+host-side verification throughput after the GPU has selected
+or pruned candidates.
+• Parallel scan scheduling. InSituANN splits CPU-side finesearch work across multiple worker threads. Each worker
+scans a subset of the selected inverted-list ranges or query
+tiles, computes candidate distances, and maintains a local
+top-𝐾 result. After all workers finish, their local results are
+merged to produce the final top-𝐾 output for each query.
+This parallel scan design improves CPU utilization while
+limiting synchronization to the final merge step.
+• Exact final re-ranking. For the Exact backend, all scanned
+candidates are evaluated directly with exact distances. For
+the PQ-CPU and PQ-GPU backends, exact distance computation is applied only to the retained candidate set. Thus, all
+backends share the same final re-ranking logic, while differing in how they reduce the candidate set before verification.
+
+
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector Search via Hardware-Aware Stage Placement
+
+5
+
+IMPLEMENTATION
+
+We implement InSituANN as a prototype heterogeneous ANNS
+engine consisting of an offline index builder and an online query
+executor. The implementation follows the stage-aware design in
+Section 3: the GPU is responsible for coarse-grained centroid search,
+while the CPU performs host-resident fine search and exact reranking. When the PQ-GPU path is enabled, the PQ-based pruning
+stage is additionally offloaded to the GPU, but the original base
+vectors remain in host memory.
+For maximum research flexibility, we intentionally do not build
+on top of an existing vector database system. Instead, we implement
+an independent prototype with over 20K lines of code. Moreover,
+our design is largely orthogonal to the surrounding database framework. In vector search systems or libraries [7–11], one can reuse
+well-optimized coarse-search and fine-search operators, as well as
+mature PQ quantization modules, and integrate our stage-aware
+heterogeneous execution strategy with relatively small engineering effort. We believe existing systems can adopt our design with
+modest engineering effort to support billion-scale ANNS more efficiently.
+
+5.1
+
+Index Layout
+
+InSituANN uses an IVF-based storage layout [29, 41]. The coarse
+centroids are stored as a dense matrix in GPU memory, allowing
+batched coarse search to be implemented with GEMM-style kernels [29]. The base vectors are partitioned by their assigned IVF
+clusters and reordered into cluster-major order in host memory.
+Each inverted list is represented by a contiguous payload region,
+together with compact metadata recording its offset and length.
+This layout enables sequential scans over selected lists and avoids
+random accesses during fine search.
+The system supports two payload formats for fine search. The
+exact path stores base vectors in their input representation and
+evaluates distances directly over the original vectors. The PQ paths
+additionally store residual PQ codes, where each vector is encoded
+relative to its assigned centroid. In the PQ-CPU path, these codes
+are scanned by CPU workers to prune candidates before exact reranking. In the PQ-GPU path, compact PQ codes are scanned on
+the GPU, and only the selected candidate identifiers are returned to
+the CPU for exact re-ranking over the host-resident base vectors.
+
+5.2
+
+Query Execution
+
+For each query batch, InSituANN first transfers the query vectors
+to the GPU and computes their distances to all IVF centroids. The
+GPU then selects the top-𝑃 clusters for each query, where 𝑃 is the
+nprobe parameter(i.e., the number of candidate clusters evaluated in
+the fine search). Only the selected cluster identifiers and associated
+metadata are copied back to the host. The CPU executor maps these
+identifiers to contiguous inverted-list ranges and schedules the
+corresponding fine-search tasks.
+For exact fine search, CPU worker threads scan the selected inverted lists and compute exact distances using SIMD kernels. The
+implementation uses cluster-contiguous scans to improve memory
+locality and AVX-512 vectorization to accelerate distance evaluation [52]. For PQ-CPU search, the executor first builds query- and
+cluster-specific lookup tables, scans residual PQ codes to estimate
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+candidate distances, and retains a bounded set of promising candidates. Exact distances are then computed only for the retained
+candidates using the original base vectors.
+For PQ-GPU search, the pruning stage is moved to the GPU.
+After coarse search determines the probed clusters, GPU kernels
+evaluate residual PQ distances over the corresponding codes and
+maintain a bounded candidate set for each query. The executor
+then transfers only candidate identifiers to the CPU, where the
+final exact re-ranking is performed. Thus, the PQ-GPU path uses
+the GPU for both coarse search and approximate pruning, while
+preserving CPU-side exact verification over host-resident vectors.
+
+5.3
+
+Index Construction
+
+The offline builder first trains the IVF centroids using GPUaccelerated 𝑘-means. It then assigns each base vector to its nearest
+centroid and rewrites the dataset into cluster-major order. For the
+exact path, the builder emits reordered base vectors, vector identifiers, and per-cluster metadata. For PQ-enabled paths, it additionally
+trains residual PQ codebooks and encodes each vector residual into
+a compact PQ code.
+The generated index consists of the centroid matrix, reordered
+inverted lists, vector identifiers, cluster metadata, and optional PQ
+codebooks and residual PQ codes. These artifacts are loaded by the
+online executor at startup. Unless otherwise stated, all evaluated
+configurations use the same IVF partitioning and differ only in the
+fine-search backend.
+
+6 EVALUATION
+6.1 Experiment Setup
+Hardware environment. All experiments are conducted on
+the same server to avoid cross-machine variation. As summarized
+in Table 1, the server contains 8 NVIDIA RTX 5090 GPUs, each
+with 32GB of device memory, an Intel Xeon Platinum 8469C CPU,
+and 1032GB of host DRAM. We report the exact GPU model, driver
+version, CUDA toolkit version, compiler version, and operating
+system in Table 1 to make the setup reproducible.
+Unless otherwise stated, all query-time experiments use only
+a single GPU. For InSituANN and all GPU-enabled baselines, we
+bind query execution to one GPU using the same CUDA-visible
+device setting, which ensures that reported query throughput reflects a single-GPU serving configuration rather than multi-GPU
+parallelism.
+Datasets. We evaluate on SIFT, DEEP, and SPACEV datasets at
+multiple scales. SIFT and DEEP follow the standard public billionscale ANN benchmark formats. SPACEV1B is derived from the
+public SPACEV benchmark release. The original SPACEV vectors
+are 100-dimensional, and we evaluate the int8-converted storage
+format used by our system, yielding 1.4B base vectors and approximately 140GB of raw vector storage. We keep the original data
+type for each dataset unless explicitly noted: SIFT uses uint8,
+while DEEP and SPACEV use float32. For each dataset, we use
+the provided query and ground-truth files when available, and we
+report all preprocessing steps needed to convert data into the input
+formats required by each system.
+Baselines. We compare InSituANN with representative ANN
+systems and libraries, including Faiss-CPU [8], RUMMY [32],
+
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+Yuemeng Xu, Zongxi Liu et al.
+
+Table 1: Experimental hardware and software environment.
+Component
+
+Specification
+
+CPU
+Host memory
+GPU
+Storage
+Software
+
+2× Intel Xeon Platinum 8469C, 48 cores/socket
+1032 GiB DRAM
+NVIDIA GeForce RTX 5090, 32 GiB VRAM
+3 TB NVMe SSD
+Ubuntu 24.04 LTS, CUDA 13.0, NVIDIA driver
+580.126.09, GCC/G++ 13.3.0
+
+Table 2: Datasets. SPACEV is evaluated using the public
+SPACEV vectors after int8 conversion, following the storage format used by our system.
+Dataset
+
+Dim
+
+#Base
+
+#Query
+
+Stored Type
+
+Raw Vec. Mem.
+
+DEEP1B
+SPACEV1B
+SIFT1B
+DEEP100M
+SPACEV100M
+SIFT100M
+
+96
+100
+128
+96
+100
+128
+
+1B
+1.4B
+1B
+100M
+100M
+100M
+
+10K
+10K
+10K
+10K
+10K
+10K
+
+float32
+int8
+uint8
+float32
+int8
+uint8
+
+384 GB
+140 GB
+128 GB
+38.4 GB
+10.0 GB
+12.8 GB
+
+DiskANN [54], and PilotANN [22]. Faiss-CPU is configured with
+64 threads. RUMMY represents a recent heterogeneous CPU–GPU
+IVF baseline, while DiskANN and PilotANN represent graph-based
+high-recall ANN systems. Notably, recent systems like FusionANNS [37] and SVFusion [38] are excluded from our empirical
+evaluation because their source codes are not publicly available.
+
+6.2
+
+End-to-End Performance
+
+Figures 4 and 11 report the end-to-end QPS–Recall@10 trade-offs
+on billion-scale and 100M-scale datasets, respectively. We compare
+InSituANN with Faiss-CPU, RUMMY, DiskANN, and PilotANN
+when applicable. PilotANN is not reported on the billion-scale
+datasets because it runs out of memory in our environment.
+InSituANN shows the largest advantage in the high-recall region, where systems must examine or prune substantially larger
+candidate sets. On the billion-scale datasets in Figure 4, InSituANNPQ-GPU consistently outperforms the heterogeneous IVF baseline
+RUMMY by a large margin across datasets and batch sizes. At Recall@10 ≥ 0.95, InSituANN achieves about 6.4× higher QPS on
+DEEP-1B and about 3.9× higher QPS on SPACEV-1B compared
+with the strongest available baseline. On SIFT-1B, InSituANN also
+achieves strong peak throughput, reaching about 1.4× higher maximum QPS than the best baseline. These results demonstrate that
+the proposed stage-aware placement is effective at billion scale,
+especially when high recall makes fine-search cost dominant.
+Figure 11 shows that the same trend holds at 100M scale, where
+PilotANN can be included. At Recall@10 ≥ 0.95, InSituANN
+achieves about 10.6× higher QPS on DEEP-100M and about 4.3×
+higher QPS on SPACEV-100M. On SIFT-100M, InSituANN remains
+close to the strongest graph-based baseline in peak throughput
+while maintaining competitive high-recall performance. The gains
+are particularly pronounced on DEEP and SPACEV, indicating that
+InSituANN benefits workloads where host-side candidate evaluation or pruning would otherwise dominate end-to-end latency.
+
+These results confirm that InSituANN is not merely faster at lowrecall operating points. By keeping full base vectors in host memory,
+avoiding bulk PCIe transfers, and moving dense coarse search and
+PQ-based pruning to the GPU when beneficial, InSituANN sustains
+high throughput even as the recall target increases.
+
+6.3
+
+Bottleneck Analysis
+
+PQ-GPU. Figure 5 reports the fine-grained latency breakdown of
+the InSituANN PQ-GPU and backend. The breakdown shows that
+the bottleneck shifts as the recall target increases. At low recall,
+only a small number of IVF lists are probed, so the fine-search
+workload is limited; latency is therefore dominated by GPU coarse
+search, especially closest-cluster selection over the centroid matrix.
+As the probe budget increases, more PQ-code chunks are scanned
+and more intermediate candidates must be merged, shifting the
+dominant cost to the PQ-GPU pruning pipeline, including PQ-code
+scanning and hierarchical candidate merging.
+Importantly, PCIe transfer remains negligible across all operating
+points. Candidate transfer from GPU to host accounts for less than
+1% of total latency even at the highest recall setting. This shows that
+the PQ-GPU backend avoids moving full candidate vectors or large
+intermediate lists across PCIe. Instead, PQ pruning is performed
+locally on the GPU over compact residual codes, and only a bounded
+set of candidate identifiers is returned to the CPU for exact reranking over host-resident base vectors. Thus, increasing recall
+mainly increases GPU-side pruning and merge work, while PCIe
+traffic and CPU exact re-ranking remain bounded.
+Exact-CPU stage-level breakdown. Figure 6 reports the stagelevel latency share of the InSituANN Exact-CPU backend. The
+breakdown separates GPU coarse search, query transfer, probemetadata transfer, runtime overhead, and CPU-side exact fine
+search with re-ranking. Across all datasets, PCIe transfer remains
+negligible; the dominant component shifts from GPU coarse search
+to CPU-side fine search as the probe budget increases.
+At low probe budgets, latency is often dominated by GPU coarse
+search because only a small number of inverted lists are scanned. For
+example, on SIFT-1B at the lowest shown recall point, GPU coarse
+search accounts for about 60.0% of total latency, while CPU-side
+fine search accounts for only 19.0%. As the probe budget increases,
+more inverted lists are scanned, and the CPU-side exact evaluation
+cost grows rapidly. At the highest recall setting, the CPU-side stage
+accounts for 73.1%, 91.7%, and 94.3% of total latency on SIFT-1B,
+DEEP-1B, and SPACEV-1B, respectively.
+This behavior contrasts with the InSituANN PQ-GPU backend.
+In the PQ-GPU backend, the additional high-recall work is mainly
+absorbed by GPU-side PQ-code scanning and candidate merging,
+and the CPU receives only a bounded candidate set for exact reranking. In the Exact-CPU backend, however, increasing the probe
+budget directly increases the amount of host-resident data scanned
+by the CPU. Thus, the high-recall bottleneck shifts from fixed GPU
+coarse routing to CPU-side fine search, rather than to PCIe transfer.
+This confirms the central design point of InSituANN: base-vector
+movement across PCIe is avoided, and the remaining latency is
+determined primarily by local host-memory scanning.
+
+
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector Search via Hardware-Aware Stage Placement
+
+batchsize=32
+
+batchsize=256
+
+batchsize=2048
+
+SPACEV-1B
+
+DEEP-1B
+
+SIFT-1B
+
+batchsize=8
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+Figure 4: End-to-end QPS–Recall trade-offs on SIFT-1B, DEEP-1B, and SPACEV-1B across batch sizes 8, 32, 256, and 2048.
+
+Figure 5: Detailed stage breakdown of InSituANN-PQ-GPU (batchsize=2048).
+
+6.4
+
+Ablations
+
+CPU optimization ablation. Figure 7 evaluates the contribution of CPU-side optimizations in the InSituANN Exact-CPU
+backend on SIFT-1B. We compare three configurations: a compileroptimized baseline compiled with -O3, a version with explicit
+SIMD-vectorized distance kernels, and a version that further enables query tiling.
+The results show that explicit SIMD vectorization alone provides
+only marginal gains over the -O3 baseline. This suggests that the
+distance-computation loop is sufficiently regular for the compiler
+
+to optimize effectively, and that host-side fine search is not purely
+limited by arithmetic throughput. Memory streaming, repeated
+traversal of selected IVF lists, and loop overhead also contribute
+substantially to the end-to-end cost.
+In contrast, combining SIMD-vectorized kernels with query tiling
+yields much larger improvements, especially at small and medium
+batch sizes. At batch size 8, the combined optimization improves
+QPS by more than 4× over the baseline; at batch size 256, it still
+achieves about 3× speedup. The gain comes from changing the
+access pattern of fine search: instead of processing each query
+
+
+Yuemeng Xu, Zongxi Liu et al.
+
+SIFT-1B
+nprobe
+16
+
+32
+
+64
+
+DEEP-1B
+nprobe
+
+128
+
+256
+
+512
+
+1
+
+2
+
+4
+
+8
+
+16
+
+32
+
+SPACEV-1B
+nprobe
+
+64 128 256 512
+
+1
+
+2
+
+4
+
+8
+
+16
+
+32
+
+64 128 256 512
+
+1.00
+0.75
+0.50
+0.25
+
+GPU coarse search
+
+Coarse IDs D2H transfer
+
+Query H2D transfer
+
+CPU PQ scan + rerank500
+
+4
+
+2
+
+96
+
+97
+
+0.
+
+2
+95
+
+0.
+
+6
+93
+
+0.
+
+6
+91
+
+0.
+
+7
+88
+
+Recall@10
+
+0.
+
+8
+84
+
+0.
+
+5
+79
+
+0.
+
+0
+72
+
+0.
+
+1
+61
+
+0.
+
+5
+97
+
+0.
+
+3
+96
+
+0.
+
+9
+93
+
+0.
+
+7
+89
+
+0.
+
+1
+83
+
+0.
+
+2
+74
+
+Recall@10
+
+0.
+
+1
+63
+
+0.
+
+7
+50
+
+0.
+
+4
+38
+
+0.
+
+3
+27
+
+0.
+
+0.
+
+8
+97
+0.
+
+4
+95
+
+9
+
+3
+
+0.
+
+91
+0.
+
+84
+0.
+
+9
+75
+0.
+
+64
+
+8
+
+0.00
+
+0.
+
+Stage time / total time
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+Recall@10
+Runtime / launch overhead
+
+Figure 6: Detailed stage breakdown of InSituANN-PQ-CPU (batchsize=2048).
+bs = 8
+
+bs = 2048
+
+Recall@10=0.950 87.8
+
+102
+
+Recall@10=0.950 450
+
+4 × 102
+
+Latency (ms)
+
+Latency (ms)
+
+SIFT-1B
+
+42.7
+
+101
+2.6
+
+U
+
+PQ-GP
+
+U
+U
+PQ-CP Exact-CP
+
+U
+
+101
+
+U
+
+CPU
+
+Exact-
+
+6 × 102
+4 × 102
+3 × 102
+
+258
+200
+
+2.4
+
+PQ-GP
+
+U
+
+PQ-CP
+
+Recall@10=0.950 755
+Latency (ms)
+
+Latency (ms)
+
+DEEP-1B
+
+175
+
+PQ-GP
+
+51.1
+
+independently over its selected lists, query tiling evaluates multiple
+queries over shared list scans. This improves reuse of host-resident
+vector data, reduces repeated memory streaming, and amortizes
+loop and scheduling overhead across queries.
+The relative gain decreases at batch size 2048, where the baseline
+already exposes substantial parallelism and the memory subsystem
+is closer to saturation. The main CPU-side benefit does not come
+from SIMD alone, but from combining vectorized distance computation with a traversal order that improves locality and amortizes
+memory access.
+Ablation on PQ-CPU and PQ-GPU. Figure 8 compares the
+average batch latency of the InSituANN PQ-GPU, PQ-CPU, and
+Exact-CPU backends on billion-scale datasets. Overall, moving PQbased candidate pruning to the GPU substantially reduces latency,
+with the largest benefit appearing at small batch sizes.
+At batch size 8, PQ-GPU achieves much lower latency than both
+CPU-side alternatives. On SIFT-1B and DEEP-1B, PQ-GPU takes
+only about 2.6 ms and 2.4 ms per batch, respectively, whereas PQCPU takes about 42.7 ms and 51.1 ms, and Exact-CPU takes about
+87.8 ms and 88.6 ms. This corresponds to roughly a 16–21× reduction over PQ-CPU and a 33–36× reduction over Exact-CPU. These
+results show that, in low-concurrency or online-serving regimes,
+CPU-side pruning and exact scanning suffer from high per-batch
+overhead and host-memory pressure, while the PQ-GPU backend
+can execute coarse search and PQ pruning more efficiently on the
+
+204
+2 × 102
+
+Recall@10=0.950 88.6
+
+102
+
+Figure 7: ablation study on cpu optimization
+
+3 × 102
+
+U
+U
+PQ-CP Exact-CP
+
+2 × 102
+
+U
+
+PQ-GP
+
+U
+
+PQ-CP
+
+CPU
+
+Exact-
+
+Figure 8: Ablation on PQ-CPU and PQ-GPU on SIFT-1B,
+DEEP-1B across batch sizes 8 and 2048.
+
+GPU and return only a bounded candidate set for CPU-side exact
+re-ranking.
+At batch size 2048, PQ-GPU remains the lowest-latency configuration, but the gap narrows. On SIFT-1B, PQ-GPU takes about 175
+ms, compared with 204 ms for PQ-CPU and 450 ms for Exact-CPU.
+On DEEP-1B, PQ-GPU takes about 200 ms, compared with 258 ms
+for PQ-CPU and 755 ms for Exact-CPU. This indicates that larger
+batches improve the efficiency of CPU-side PQ pruning by amortizing fixed overheads and exposing more parallelism, but PQ-GPU
+still provides the best end-to-end latency by keeping the high-recall
+pruning work on the GPU and limiting the CPU to bounded exact
+verification.
+
+6.5
+
+Latency Distribution and Hyperparameter
+Sensitivity
+
+In real-world deployment, tail latency and memory constraints
+are as critical as raw throughput.
+Latency Distribution (CDF). Figure 9 shows the batch-level
+latency distribution of the InSituANN Exact-CPU backend. Across
+SIFT1B, DEEP1B, and SPACEV1B, the median and P90 latencies
+
+
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector Search via Hardware-Aware Stage Placement
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+(a) SIFT1B
+
+(b) DEEP1B
+
+Figure 10: Sensitivity to the number of IVF lists on SIFT1B.
+(c) SPACEV1B
+
+Figure 9: Latency Disbution in SIFT1B, DEEP1B,
+SPACEV1B(batchsize=8,32)
+
+are close, indicating stable common-case execution even at small
+batch sizes. Notably, the stage-level breakdown in our documents
+shows that latency is dominated by host-side fine search rather
+than GPU coarse search or PCIe transfer. For 𝑏𝑎𝑡𝑐ℎ𝑠𝑖𝑧𝑒 = 8, fine
+search accounts for 94.5%, 91.7%, and 92.3% of the average batch
+time on SIFT1B, DEEP1B, and SPACEV1B, respectively.
+The tail latency is mainly caused by imbalance in the probed IVF
+lists. Different queries may select lists with very different lengths, so
+some queries require substantially more host-side fine-search work
+than others. Larger batches are more likely to include such hard
+queries, which explains why batch size 32 has higher P99 latency
+than batch size 8 while their P50 and P90 latencies remain close.
+Smaller batches isolate these hard queries into smaller execution
+units and therefore reduce their impact on batch-level tail latency.
+The results confirm the expected behavior of InSituANN: GPU
+coarse search remains lightweight and predictable, while the dominant cost is the in-situ scan over host-resident data. Because base
+vectors are not transferred to the GPU during fine search, the tail
+is bounded by local CPU memory scanning rather than amplified
+by cross-device vector movement.
+Sensitivity to the number of IVF lists. Figure 10 studies the
+effect of 𝑁 list , the number of IVF coarse clusters, on the throughput–
+recall trade-off. A larger 𝑁 list creates more inverted lists and therefore shortens the average list length. This reduces the number
+of candidates scanned during fine search, but also increases the
+amount of centroid work in the GPU coarse-search stage.
+The results show a clear trade-off. With a smaller 𝑁 list , coarse
+search is cheaper, but each probed list contains more vectors, increasing CPU-side fine-search cost. With a larger 𝑁 list , fine search
+scans fewer vectors per probed list, but the GPU must compare
+each query against more centroids and perform selection over a
+larger centroid set. As a result, extremely large 𝑁 list values can
+
+reduce throughput, especially when the recall target is low and the
+fine-search workload is already small.
+𝑁 list = 0.5𝑀/1𝑀 provide the best balance in our heterogeneous
+design. They shorten host-side scans without making GPU coarse
+search dominate the pipeline. This confirms that InSituANN benefits from finer IVF partitioning, but only up to the point where
+the additional coarse-search overhead remains amortized by the
+reduction in fine-search work.
+
+7
+
+RELATED WORK
+
+ANN search has been studied from both algorithmic and systems
+perspectives. Graph-based indexes such as HNSW [14], NSG [55],
+DiskANN [19, 54], and CAGRA [56] achieve strong recall–latency
+trade-offs by navigating proximity graphs. These methods are
+widely used for high-recall and latency-sensitive ANN search. However, graph indexes often require substantial index memory and
+relatively expensive construction or rebuild procedures, especially
+at billion scale. InSituANN takes a different direction: rather than
+optimizing graph traversal, it revisits IVF and studies how a simple
+partition-based index can be mapped efficiently onto a heterogeneous CPU–GPU memory hierarchy. This design targets high batch
+throughput and efficient rebuilds while retaining the regular structure of IVF.
+IVF and product quantization are classical building blocks for
+large-scale vector search [29, 41, 51, 57, 58]. Systems such as
+Faiss [8, 29] and recent GPU-accelerated libraries [9] demonstrate
+the effectiveness of regular, batched vector-search operators. These
+systems are highly efficient when the working set fits in GPU memory or when compressed representations are sufficient for the target
+workload. In contrast, InSituANN focuses on the serving regime
+where the full base dataset is too large to reside in GPU memory
+and exact re-ranking over original vectors is still required. Our
+contribution is not a new IVF variant, but a hardware-aware placement of the existing IVF pipeline: dense centroid search is executed
+on the GPU, while memory-bound fine search remains close to
+host-resident data.
+
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+batchsize=32
+
+batchsize=256
+
+batchsize=2048
+
+SPACEV-100M
+
+DEEP-100M
+
+SIFT-100M
+
+batchsize=8
+
+Yuemeng Xu, Zongxi Liu et al.
+
+Figure 11: End-to-end QPS–Recall trade-offs on SIFT-100M, DEEP-100M, and SPACEV-100M across batch sizes 8, 32, 256, and
+2048.
+Recent systems have explored ANN search when the dataset
+exceeds accelerator memory. SPANN [59] combines partitioning
+with SSD-resident posting lists to support billion-scale search. Auncel [43] and RUMMY [32] accelerate large-scale vector search by
+coordinating CPU memory, GPU compute, and host–device data
+movement. These systems recognize the importance of heterogeneous execution, but typically rely on transferring candidate vectors or candidate blocks to the GPU and overlapping such transfers
+with computation. InSituANN instead avoids bulk candidate-vector
+movement during query processing: it keeps full base vectors in host
+memory, executes memory-bound fine search in situ, and sends
+only queries, probe metadata, and bounded candidate metadata
+across PCIe. This choice trades GPU-side fine-search computation
+for reduced interconnect pressure and better alignment with the
+low-arithmetic-intensity nature of candidate evaluation.
+A broader trend in ANN systems is to specialize search operators
+according to hardware characteristics, including GPUs, SSDs, and
+distributed memory [7, 60, 61]. InSituANN follows this principle at
+the granularity of IVF stages. Coarse search is dense, batched, and
+compute-intensive, making it suitable for GPU execution; exact fine
+search is dominated by streaming host-resident vectors, making it
+better suited to in-situ CPU execution. By decomposing IVF along
+this boundary, InSituANN provides a complementary design point
+to graph-based and GPU-centric systems: it emphasizes low PCIe
+
+traffic, simple index construction, and scalable batch throughput
+for billion-scale datasets.
+
+8
+
+CONCLUSION
+
+This paper presented InSituANN, a heterogeneous IVF-based
+ANNS engine for billion-scale vector search. The key idea is to
+place each stage of IVF search according to its hardware characteristics: compute-intensive coarse search is executed on the GPU,
+while memory-bandwidth-bound fine search is performed in situ
+over host-resident vectors. This stage-aware design avoids bulk
+base-vector transfers over PCIe during query processing and keeps
+cross-device traffic limited mainly to queries, probe metadata, and
+bounded candidate metadata.
+InSituANN combines GPU GEMM-based coarse search, deviceside top-𝐾 selection, CPU SIMD fine search, and optional residualPQ pruning in a unified pipeline. Our evaluation shows that this
+hardware-aware mapping substantially improves IVF throughput at
+billion scale while preserving IVF’s practical advantages, including
+regular batched execution and efficient index construction. More
+broadly, the results suggest that future vector-search systems should
+optimize not only for raw compute throughput, but also for where
+data movement is minimized across the memory hierarchy.
+
+
+InSituANN: Breaking the PCIe Bottleneck for Billion-Scale Vector Search via Hardware-Aware Stage Placement
+
+REFERENCES
+[1] Patrick Lewis, Ethan Perez, Aleksandra Piktus, Fabio Petroni, Vladimir Karpukhin,
+Naman Goyal, Heinrich Küttler, Mike Lewis, Wen-tau Yih, Tim Rocktäschel, et al.
+Retrieval-augmented generation for knowledge-intensive nlp tasks. Advances in
+neural information processing systems, 33:9459–9474, 2020.
+[2] Zhi Jing, Yongye Su, and Yikun Han. When large language models meet vector
+databases: A survey. In 2025 Conference on Artificial Intelligence x Multimedia
+(AIxMM), pages 7–13. IEEE, 2025.
+[3] Paul Covington, Jay Adams, and Emre Sargin. Deep neural networks for youtube
+recommendations. In Proceedings of the 10th ACM Conference on Recommender
+Systems, pages 191–198, 2016.
+[4] Hui Li, Tsz Nam Chan, Man Lung Yiu, and Nikos Mamoulis. Fexipro: fast and
+exact inner product retrieval in recommender systems. In Proceedings of the 2017
+ACM International Conference on Management of Data, pages 835–850, 2017.
+[5] Vladimir Karpukhin, Barlas Oguz, Sewon Min, Patrick Lewis, Ledell Wu, Sergey
+Edunov, Danqi Chen, and Wen-tau Yih. Dense passage retrieval for open-domain
+question answering. In Proceedings of the 2020 Conference on Empirical Methods
+in Natural Language Processing, pages 6769–6781, 2020.
+[6] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh,
+Sandhini Agarwal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark,
+Gretchen Krueger, and Ilya Sutskever. Learning transferable visual models from
+natural language supervision. In Proceedings of the 38th International Conference
+on Machine Learning, pages 8748–8763, 2021.
+[7] Jianguo Wang, Xiaomeng Yi, Rentong Guo, Hai Jin, Peng Xu, Shengjun Li, Xiangyu Wang, Xiangzhou Guo, Chengming Li, Xiaohai Xu, et al. Milvus: A
+purpose-built vector data management system. In Proceedings of the 2021 international conference on management of data, pages 2614–2627, 2021.
+[8] Meta AI. Faiss: A library for efficient similarity search and clustering of dense vectors. https://engineering.fb.com/2017/03/29/data-infrastructure/faiss-a-libraryfor-efficient-similarity-search, 2024.
+[9] Meta AI and NVIDIA. Accelerating GPU indexes in Faiss with NVIDIA
+cuVS. https://engineering.fb.com/2025/05/08/data-infrastructure/acceleratinggpu-indexes-in-faiss-with-nvidia-cuvs/, 2025.
+[10] Chuangxian Wei, Bin Wu, Sheng Wang, Renjie Lou, Chaoqun Zhan, Feifei Li,
+and Yuanzhe Cai. Analyticdb-v. Proceedings of the VLDB Endowment, 13:3152 –
+3165, 2020.
+[11] Zilliz. Introducing Zilliz. https://zilliz.com/, 2023. Accessed: 2026-05-01.
+[12] Sunil Arya and David M Mount. Approximate nearest neighbor queries in fixed
+dimensions. In SODA, volume 93, pages 271–280, 1993.
+[13] Artem Babenko and Victor Lempitsky. The inverted multi-index. IEEE transactions on pattern analysis and machine intelligence, 37(6):1247–1260, 2014.
+[14] Yu A Malkov and Dmitry A Yashunin. Efficient and robust approximate nearest
+neighbor search using hierarchical navigable small world graphs. IEEE transactions on pattern analysis and machine intelligence, 42(4):824–836, 2018.
+[15] Kun Zhou, Qiming Hou, Rui Wang, and Baining Guo. Real-time kd-tree construction on graphics hardware. ACM Transactions on Graphics (TOG), 27(5):1–11,
+2008.
+[16] Mayur Datar, Nicole Immorlica, Piotr Indyk, and Vahab S Mirrokni. Localitysensitive hashing scheme based on p-stable distributions. In Proceedings of the
+twentieth annual symposium on Computational geometry, pages 253–262, 2004.
+[17] Mohamad Dolatshah, Ali Hadian, and Behrouz Minaei-Bidgoli. Ball*-tree: Efficient spatial indexing for constrained nearest-neighbor search in metric spaces.
+arXiv preprint arXiv:1511.00628, 2015.
+[18] Yury Malkov, Alexander Ponomarenko, Andrey Logvinov, and Vladimir Krylov.
+Approximate nearest neighbor algorithm based on navigable small world graphs.
+Information Systems, 45:61–68, 2014.
+[19] Suhas Jayaram Subramanya, Fnu Devvrit, Harsha Vardhan Simhadri, Ravishankar
+Krishnawamy, and Rohan Kadekodi. Diskann: Fast accurate billion-point nearest
+neighbor search on a single node. Advances in neural information processing
+Systems, 32, 2019.
+[20] Pat Lasserre. Efficient HNSW indexing: Reducing index build time through massive parallelism. https://medium.com/gsi-technology/efficient-hnsw-indexing,
+2024.
+[21] Karthik Venkatasubba, Saim Khan, Somesh Singh, Harsha Vardhan Simhadri,
+and Jyothi Vedurada. Bang: Billion-scale approximate nearest neighbour search
+using a single gpu. IEEE Transactions on Big Data, 11(6):3142–3157, 2025.
+[22] Yuntao Gui, Peiqi Yin, Xiao Yan, Chaorui Zhang, Weixi Zhang, and James Cheng.
+Pilotann: Memory-bounded gpu acceleration for vector search. In Proceedings of
+the 32nd ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1,
+pages 348–358, 2026.
+[23] Magdalen Dobson Manohar, Zheqi Shen, Guy Blelloch, Laxman Dhulipala, Yan
+Gu, Harsha Vardhan Simhadri, and Yihan Sun. Parlayann: Scalable and deterministic parallel graph-based approximate nearest neighbor search algorithms.
+In Proceedings of the 29th ACM SIGPLAN Annual Symposium on Principles and
+Practice of Parallel Programming, pages 270–285, 2024.
+[24] Tobias Rubel, Richard Wen, Laxman Dhulipala, Lars Gottesbüren, Rajesh Jayaram,
+and Jakub Łącki. Pipnn: Ultra-scalable graph-based nearest neighbor indexing.
+arXiv preprint arXiv:2602.21247, 2026.
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+[25] Chao Zhang and Renée J. Miller. Distribution-aware exploration for adaptive
+hnsw search. Proceedings of the ACM on Management of Data, 4(1 (SIGMOD):1–27,
+2026.
+[26] Mengzhao Wang, Weizhi Xu, Xiaomeng Yi, Songlin Wu, Zhangyang Peng, Xiangyu Ke, Yunjun Gao, Xiaoliang Xu, Rentong Guo, and Charles Xie. Starling: An
+i/o-efficient disk-resident graph index framework for high-dimensional vector
+similarity search on data segment. Proceedings of the ACM on Management of
+Data, 2(1):1–27, 2024.
+[27] Aditi Singh, Suhas Jayaram Subramanya, Ravishankar Krishnaswamy, and Harsha Vardhan Simhadri. Freshdiskann: A fast and accurate graph-based ann index
+for streaming similarity search. arXiv preprint arXiv:2105.09613, 2021.
+[28] Hervé Jégou, Romain Tavenard, Matthijs Douze, and Laurent Amsaleg. Searching
+in one billion vectors: re-rank with source coding. In 2011 IEEE International
+Conference on Acoustics, Speech and Signal Processing (ICASSP), pages 861–864.
+IEEE, 2011.
+[29] Jeff Johnson, Matthijs Douze, and Hervé Jégou. Billion-scale similarity search
+with gpus. IEEE Transactions on Big Data, 7(3):535–547, 2021.
+[30] Dmitry Baranchuk, Artem Babenko, and Yury Malkov. Revisiting the inverted
+indices for billion-scale approximate nearest neighbors. In Proceedings of the
+European Conference on Computer Vision (ECCV), pages 202–216, 2018.
+[31] Stuart Lloyd. Least squares quantization in pcm. IEEE transactions on information
+theory, 28(2):129–137, 1982.
+[32] Zili Zhang, Fangyue Liu, Gang Huang, Xuanzhe Liu, and Xin Jin. Fast vector query
+processing for large datasets beyond { GPU } memory with reordered pipelining.
+In 21st USENIX Symposium on Networked Systems Design and Implementation
+(NSDI 24), pages 23–40, 2024.
+[33] Mi Li, Eibe Frank, and Bernhard Pfahringer. Large scale k-means clustering using
+gpus. Data Mining and Knowledge Discovery, 37(1):67–109, 2023.
+[34] Sebastian Raschka, Joshua Patterson, and Corey Nolet. Machine learning in
+python: Main developments and technology trends in data science, machine
+learning, and artificial intelligence. arXiv preprint arXiv:2002.04803, 2020.
+[35] Weijie Zhao, Shulong Tan, and Ping Li. Song: Approximate nearest neighbor
+search on gpu. In 2020 IEEE 36th International Conference on Data Engineering
+(ICDE), pages 1033–1044. IEEE, 2020.
+[36] Harsha Vardhan Simhadri, Martin Aumüller, Amir Ingber, Matthijs Douze, George
+Williams, Magdalen Dobson Manohar, Dmitry Baranchuk, Edo Liberty, Frank
+Liu, Ben Landrum, et al. Results of the big ann: Neurips’23 competition. arXiv
+preprint arXiv:2409.17424, 2024.
+[37] Bing Tian, Haikun Liu, Yuhang Tang, Shihai Xiao, Zhuohui Duan, Xiaofei Liao,
+Hai Jin, Xuecang Zhang, Junhua Zhu, and Yu Zhang. Towards high-throughput
+and low-latency billion-scale vector search via { CPU/GPU } collaborative filtering
+and re-ranking. In 23rd USENIX Conference on File and Storage Technologies (FAST
+25), pages 171–185, 2025.
+[38] Yuchen Peng, Dingyu Yang, Zhongle Xie, Ji Sun, Lidan Shou, Ke Chen, and Gang
+Chen. Svfusion: A cpu-gpu co-processing architecture for large-scale real-time
+vector search. arXiv preprint arXiv:2601.08528, 2026.
+[39] Samuel Williams, Andrew Waterman, and David Patterson. Roofline: an insightful
+visual performance model for multicore architectures. Communications of the
+ACM, 52(4):65–76, 2009.
+[40] Yinan Li, Bailu Ding, Ziyun Wei, Lukas M Maas, Momin Al-Ghosien, Spyros
+Blanas, Nicolas Bruno, Carlo Curino, Matteo Interlandi, Craig Peeper, et al. Scaling
+gpu-accelerated databases beyond gpu memory size. Proceedings of the VLDB
+Endowment, 18(11):4518–4531, 2025.
+[41] Herve Jegou, Matthijs Douze, and Cordelia Schmid. Product quantization for
+nearest neighbor search. IEEE transactions on pattern analysis and machine
+intelligence, 33(1):117–128, 2010.
+[42] Philip Sun, David Simcha, Dave Dopson, Ruiqi Guo, and Sanjiv Kumar. Soar:
+improved indexing for approximate nearest neighbor search. Advances in Neural
+Information Processing Systems, 36:3189–3204, 2023.
+[43] Zili Zhang, Chao Jin, Linpeng Tang, Xuanzhe Liu, and Xin Jin. Fast, approximate
+vector queries on very large unstructured datasets. In 20th USENIX Symposium
+on Networked Systems Design and Implementation (NSDI 23), pages 995–1011,
+2023.
+[44] Yannis Kalantidis and Yannis Avrithis. Locally optimized product quantization
+for approximate nearest neighbor search. In Proceedings of the IEEE conference
+on computer vision and pattern recognition, pages 2321–2328, 2014.
+[45] Wei Chen, Jincai Chen, Fuhao Zou, Yuan-Fang Li, Ping Lu, Qiang Wang, and Wei
+Zhao. Vector and line quantization for billion-scale similarity search on gpus.
+Future Generation Computer Systems, 99:295–307, 2019.
+[46] Ruiqi Guo, Philip Sun, Erik Lindgren, Quan Geng, David Simcha, Felix Chern,
+and Sanjiv Kumar. Accelerating large-scale inference with anisotropic vector
+quantization. In International Conference on Machine Learning, pages 3887–3896.
+PMLR, 2020.
+[47] Jianyang Gao and Cheng Long. Rabitq: Quantizing high-dimensional vectors with
+a theoretical error bound for approximate nearest neighbor search. Proceedings
+of the ACM on Management of Data, 2(3):1–27, 2024.
+[48] Fabien André, Anne-Marie Kermarrec, and Nicolas Le Scouarnec. Accelerated
+nearest neighbor search with quick adc. In Proceedings of the 2017 ACM on
+
+
+VLDB ’27, August 23 - 27, 2027, Athens, Greece
+
+International Conference on Multimedia Retrieval, pages 159–166, 2017.
+[49] Artem Babenko and Victor Lempitsky. Additive quantization for extreme vector
+compression. In Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition, pages 931–938, 2014.
+[50] Ting Zhang, Chao Du, and Jingdong Wang. Composite quantization for approximate nearest neighbor search. In International Conference on Machine Learning,
+pages 838–846. PMLR, 2014.
+[51] Fabien André, Anne-Marie Kermarrec, and Nicolas Le Scouarnec. Quicker adc :
+Unlocking the hidden potential of product quantization with simd. IEEE Transactions on Pattern Analysis and Machine Intelligence, 43(5):1666–1677, 2021.
+[52] Intel Corporation. Intel 64 and IA-32 Architectures Optimization Reference Manual,
+2026. Updated: April 6, 2026.
+[53] Xiaochun Ye, Dongrui Fan, Wei Lin, Nan Yuan, and Paolo Ienne. High performance comparison-based sorting algorithm on many-core gpus. In 2010 IEEE
+International Symposium on Parallel & Distributed Processing (IPDPS), pages 1–10.
+IEEE, 2010.
+[54] Nanvivi. SIFT1B-DiskANN dataset and pre-built disk index. https://huggingface.
+co/datasets/Nan-silares/SIFT1B-DiskANN, 2026.
+[55] Cong Fu, Chao Xiang, Changxu Wang, and Deng Cai. Fast approximate nearest neighbor search with the navigating spreading-out graph. arXiv preprint
+arXiv:1707.00143, 2017.
+
+Yuemeng Xu, Zongxi Liu et al.
+
+[56] Hiroyuki Ootomo, Akira Naruse, Corey Nolet, Ray Wang, Tamas Feher, and
+Yong Wang. Cagra: Highly parallel graph construction and approximate nearest
+neighbor search for gpus. In 2024 IEEE 40th International Conference on Data
+Engineering (ICDE), pages 4236–4247. IEEE, 2024.
+[57] Sebastian Bruch, Aditya Krishnan, and Franco Maria Nardini. Optimistic query
+routing in clustering-based approximate maximum inner product search. arXiv
+preprint arXiv:2405.12207, 2024.
+[58] Ximu Zeng, Liwei Deng, Penghao Chen, Xu Chen, Han Su, and Kai Zheng. Lira:
+A learning-based query-aware partition framework for large-scale ann search.
+In Proceedings of the ACM on Web Conference 2025, pages 2729–2741, 2025.
+[59] Qi Chen, Bing Zhao, Haidong Wang, Mingqin Li, Chuanjie Liu, Zengzhong Li,
+Mao Yang, and Jingdong Wang. Spann: Highly-efficient billion-scale approximate
+nearest neighborhood search. Advances in Neural Information Processing Systems,
+34:5199–5212, 2021.
+[60] Ji Sun, Guoliang Li, James Pan, Jiang Wang, Yongqing Xie, Ruicheng Liu, and
+Wen Nie. Gaussdb-vector: A large-scale persistent real-time vector database for
+llm applications. Proceedings of the VLDB Endowment, 18(12):4951–4963, 2025.
+[61] Xiangyu Zhi, Meng Chen, Xiao Yan, Baotong Lu, Hui Li, Qianxi Zhang, Qi Chen,
+and James Cheng. Towards efficient and scalable distributed vector search with
+rdma. arXiv preprint arXiv:2507.06653, 2025.
+
+

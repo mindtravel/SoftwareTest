@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.10" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>report_draft</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    html {
+      color: #1a1a1a;
+      background-color: #fdfdfd;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 36em;
+      padding-left: 50px;
+      padding-right: 50px;
+      padding-top: 50px;
+      padding-bottom: 50px;
+      hyphens: auto;
+      overflow-wrap: break-word;
+      text-rendering: optimizeLegibility;
+      font-kerning: normal;
+    }
+    @media (max-width: 600px) {
+      body {
+        font-size: 0.9em;
+        padding: 12px;
+      }
+      h1 {
+        font-size: 1.8em;
+      }
+    }
+    @media print {
+      html {
+        background-color: white;
+      }
+      body {
+        background-color: transparent;
+        color: black;
+        font-size: 12pt;
+      }
+      p, h2, h3 {
+        orphans: 3;
+        widows: 3;
+      }
+      h2, h3, h4 {
+        page-break-after: avoid;
+      }
+    }
+    p {
+      margin: 1em 0;
+    }
+    a {
+      color: #1a1a1a;
+    }
+    a:visited {
+      color: #1a1a1a;
+    }
+    img {
+      max-width: 100%;
+    }
+    svg {
+      height: auto;
+      max-width: 100%;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      margin-top: 1.4em;
+    }
+    h5, h6 {
+      font-size: 1em;
+      font-style: italic;
+    }
+    h6 {
+      font-weight: normal;
+    }
+    ol, ul {
+      padding-left: 1.7em;
+      margin-top: 1em;
+    }
+    li > ol, li > ul {
+      margin-top: 0;
+    }
+    blockquote {
+      margin: 1em 0 1em 1.7em;
+      padding-left: 1em;
+      border-left: 2px solid #e6e6e6;
+      color: #606060;
+    }
+    code {
+      white-space: pre-wrap;
+      font-family: Menlo, Monaco, Consolas, 'Lucida Console', monospace;
+      font-size: 85%;
+      margin: 0;
+      hyphens: manual;
+    }
+    pre {
+      margin: 1em 0;
+      overflow: auto;
+    }
+    pre code {
+      padding: 0;
+      overflow: visible;
+      overflow-wrap: normal;
+    }
+    .sourceCode {
+     background-color: transparent;
+     overflow: visible;
+    }
+    hr {
+      border: none;
+      border-top: 1px solid #1a1a1a;
+      height: 1px;
+      margin: 1em 0;
+    }
+    table {
+      margin: 1em 0;
+      border-collapse: collapse;
+      width: 100%;
+      overflow-x: auto;
+      display: block;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+    table caption {
+      margin-bottom: 0.75em;
+    }
+    tbody {
+      margin-top: 0.5em;
+      border-top: 1px solid #1a1a1a;
+      border-bottom: 1px solid #1a1a1a;
+    }
+    th {
+      border-top: 1px solid #1a1a1a;
+      padding: 0.25em 0.5em 0.25em 0.5em;
+    }
+    td {
+      padding: 0.125em 0.5em 0.25em 0.5em;
+    }
+    header {
+      margin-bottom: 4em;
+      text-align: center;
+    }
+    #TOC li {
+      list-style: none;
+    }
+    #TOC ul {
+      padding-left: 1.3em;
+    }
+    #TOC > ul {
+      padding-left: 0;
+    }
+    #TOC a:not(:hover) {
+      text-decoration: none;
+    }
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
+  </style>
+</head>
+<body>
+<h1
+id="面向向量数据库系统的检索召回与-gpu-规约算子测试">面向向量数据库系统的检索召回与
+GPU 规约算子测试</h1>
+<ul>
+<li>成员：刘宗熹、戴思颖、郑允一</li>
+</ul>
+<h2 id="摘要">摘要</h2>
+<p>本文以 InSituANN
+向量数据库系统为背景，研究近似最近邻检索链路中的召回率计算和 GPU Top-K
+规约算子测试问题。不同于传统功能测试只判断程序是否运行成功，向量数据库系统需要同时关注检索质量、算子正确性和执行性能。尤其是在
+GPU
+线程、线程束/线程块和最终输出三个层次逐步保留候选的分层规约策略中，概率型候选保留可能在中间层提前丢失真实
+Top-K 候选，导致最终结果 recall
+下降，但这种错误不容易通过普通随机测试暴露。</p>
+<p>本文设计一套面向向量检索系统的四层测试框架：第一层计算近似最近邻检索
+recall@k；第二层对确定型 Top-K 规约算子进行差分正确性测试；第三层参考
+Theobald、Weikum 和 Schenkel 的概率 Top-K
+工作，针对概率型分层规约构造结构化输入分布，评估候选丢失风险；第四层测试概率型规约的性能收益，并用召回率和延迟之间的帕累托边界
+支持策略选择。该框架把论文中“允许小概率候选丢失，但必须报告
+precision/recall 与效率收益”的思想迁移到 GPU Top-K
+规约算子场景，形成面向特定高风险算子的测试方案。</p>
+<h2 id="引言">1. 引言</h2>
+<p>向量数据库通过近似最近邻检索在大规模向量集合中查找与查询向量最相似的
+Top-K 结果。实际系统通常不会暴力扫描全部数据，而是在候选生成、距离计算和
+Top-K
+规约之间做权衡。因此，系统测试不能只看程序是否返回结果，还必须回答三个问题：</p>
+<ol type="1">
+<li>返回结果相对于真实答案的召回率是否足够高。</li>
+<li>规约算子本身是否正确维护了 Top-K。</li>
+<li>近似或概率型规约策略是否用可接受的召回损失换来了真实性能收益。</li>
+</ol>
+<p>本文选择 InSituANN
+作为被测系统，从完整检索链路中抽取“近似检索召回率、精确规约正确性、概率型规约质量损失、性能收益权衡”四个环节作为课程作业主线。</p>
+<h3 id="近似最近邻检索-anns-简介">1.1 近似最近邻检索 ANNS 简介</h3>
+<p>给定一个查询向量，最近邻搜索希望在大规模向量集合中找到距离最近的若干个向量。精确最近邻搜索会扫描全部向量并排序，但在亿级数据上代价过高；实践中一般使用<strong>近似最近邻搜索</strong>(Approximate
+Nearest Neighbor Search,
+ANNS)通过建立索引，用可控的召回损失换取查询速度。</p>
+<p>常见的索引例如<strong>倒排文件表索引(IVF)</strong>，通过对向量进行聚类，用聚类中心来做索引，通过只查询最近的几个聚类中的向量来加速；<strong>分层导航小世界索引(HNSW)</strong>通过构建分层小世界导航图来加速查询。<strong>本系统主要讨论IVF</strong>
+<img src="figures/ivf.png" /> <img src="figures/hnsw.png" /></p>
+<p>ANNS 中涉及的常用符号如下：</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>符号</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>query</td>
+<td>查询向量，即用户输入并用于检索的向量。</td>
+</tr>
+<tr>
+<td>base vector</td>
+<td>基础向量，即数据库中被检索的向量。</td>
+</tr>
+<tr>
+<td>ground truth</td>
+<td>真实答案，通常由全量精确搜索得到，用作测试参考结果。</td>
+</tr>
+<tr>
+<td>Top-K</td>
+<td>每个查询返回最相近的 K 个结果。</td>
+</tr>
+<tr>
+<td>recall@k</td>
+<td>返回结果命中真实 Top-K 的比例，是衡量近似检索质量的核心指标。</td>
+</tr>
+<tr>
+<td>nlist</td>
+<td>IVF 中聚类中心或倒排表的数量。</td>
+</tr>
+<tr>
+<td>nprobe</td>
+<td>查询时实际访问的倒排表数量。</td>
+</tr>
+</tbody>
+</table>
+<h2 id="被测系统与问题定义">2. 被测系统与问题定义</h2>
+<h3 id="项目背景">2.1 项目背景</h3>
+<p>InSituANN
+是一个面向大规模向量检索的异构系统，基于IVF索引，内部包含索引构建、候选生成、GPU
+距离计算、Top-K
+规约和性能评估等多个层次。该类系统的测试难点不在于函数返回值是否正确，而是测试返回本来就允许近似，要区分算法的误差和程序实验引起的误差。因此，本实验针对产生算法误差的节点涉及了全面的测试方案，并通过对比证明由于工业界现有做法</p>
+<h3 id="查询链路与被测对象">2.2 查询链路与被测对象</h3>
+<p>InSituANN 的查询链路可抽象为：</p>
+<pre class="text"><code>查询向量
+  -&gt; 近似候选生成
+  -&gt; 距离或相似度计算
+  -&gt; Top-K 规约
+  -&gt; 召回率和延迟输出</code></pre>
+<p>本文关注两类规约算子：</p>
+<table>
+<colgroup>
+<col style="width: 27%" />
+<col style="width: 27%" />
+<col style="width: 45%" />
+</colgroup>
+<thead>
+<tr>
+<th>类型</th>
+<th>说明</th>
+<th>测试目标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>确定型规约</td>
+<td>精确选择 Top-K</td>
+<td>返回Top-k的距离不会大于gt，也就是容忍距离相等的候选</td>
+</tr>
+<tr>
+<td>概率型规约</td>
+<td>每层只保留部分候选，例如线程层保留、线程块层保留、全局层保留</td>
+<td>量化 recall 损失和性能收益</td>
+</tr>
+</tbody>
+</table>
+<p>概率型规约的主要风险是中间层候选截断。例如某个 GPU
+线程负责的数据中包含多个真实 Top-K
+元素，但该线程只保留一个候选，那么后续线程块合并和全局合并无法恢复被丢弃的元素。</p>
+<p><strong>本文涉及的三类规约算子</strong>
+<code>warp reduce</code>：基于线程束的小规模精确 Top-K 规约
+<code>cub block reduce</code>：即基于 CUB 的块级精确 Top-K 规约
+<code>tiered reduce</code>：即按线程、线程块和全局输出逐层保留候选的分层规约，也是本文关注的概率型规约算法。</p>
+<h3 id="用于对比的anns系统或benchmark">2.3
+用于对比的ANNS系统或benchmark</h3>
+<p>本文在设计测试 oracle
+时，主要参考三个已有系统或评测框架：<strong>Faiss</strong>、<strong>cuVS</strong>
+和 <strong>ann-benchmarks</strong>。</p>
+<ul>
+<li>Faiss
+是Meta开发的的向量检索库，支持CPU和GPU后端，工业界和学术界都广泛使用，本文把它作为规约测试口径和
+ANN recall 口径的重要参考。</li>
+<li>cuVS 是面向 GPU
+向量检索与距离计算的库，性能优异，本文把它作为规约测试口径和 ANN recall
+口径的重要参考。</li>
+<li>ann-benchmarks 是常用的向量检索基准评测框架，本文将其作为 recall
+定义对比对象。</li>
+</ul>
+<h3 id="实验环境">2.4 实验环境</h3>
+<p>实验在一台 Linux 服务器上进行。服务器 CPU 为双路 Intel Xeon Platinum
+8469C，共 192 个逻辑 CPU，单路 48 核，开启超线程，CPU 最高频率为 3.8
+GHz。GPU 使用单张 NVIDIA GeForce RTX 5090，显存容量为 32 GB。软件环境为
+NVIDIA Driver 580.126.09 和 CUDA 13.0。</p>
+<h2 id="测试框架总体设计">3. 测试框架总体设计</h2>
+<p>本文测试框架分为四部分。</p>
+<h3 id="anns-recall的精确重算定义">3.1 ANNS Recall的精确重算定义</h3>
+<p>该部分从系统级 recall 验证 ANN 检索质量。</p>
+<p>ANN 系统里最常见的两种 recall 定义是 <code>id</code>
+交集和距离阈值。</p>
+<h4 id="id-交集定义"><code>id</code> 交集定义</h4>
+<pre class="text"><code>recall@k = |ANN_topk ∩ oracle_topk| / k</code></pre>
+<p>它的优点是直接、易实现，但在存在等距候选时会偏严。例如真实第
+<code>k</code>
+个邻居附近有多个距离完全相同的向量时，<strong>被测系统返回了另一个同样合法的等距向量，<code>id</code>
+交集仍会把它记为错误，因此可能低估实际检索质量</strong>。</p>
+<h4 id="距离阈值定义">距离阈值定义</h4>
+<p>不要求返回完全相同的
+<code>id</code>，而是检查返回结果的距离是否落在真实第 <code>k</code>
+个近邻的距离边界内。它能缓解等距候选带来的误判，但是<strong>由于量化等方法的使用，返回的距离可能是量化后偏高或者偏低的距离，和阈值计算方法不同，会导致recall偏高或者偏低</strong></p>
+<p>测试参数包括批量大小、向量维度、数据集规模、查询分布和
+<code>k</code>。该部分用于说明向量数据库系统中的“正确性”不是简单相等，而是包含召回质量。</p>
+<p>现有 ANN 测试框架中的召回 oracle 并不完全等价。Faiss, cuVS,
+ann-benchmarks三者对比如下：</p>
+<table>
+<thead>
+<tr>
+<th>来源</th>
+<th>口径</th>
+<th>风险</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Faiss</td>
+<td>id交集</td>
+<td>低估</td>
+</tr>
+<tr>
+<td>cuVS</td>
+<td>id交集 或距离近似相等</td>
+<td>高估</td>
+</tr>
+<tr>
+<td>ann-benchmarks</td>
+<td>距离阈值</td>
+<td>高估</td>
+</tr>
+<tr>
+<td>本文方案</td>
+<td>重算距离</td>
+<td>成本更高</td>
+</tr>
+</tbody>
+</table>
+<h4 id="精确重算定义">精确重算定义</h4>
+<p>本文采用精确重算的 recall 定义：不直接信任 ANN 输出的距离，而是对 ANN
+返回的每个 <code>id</code>
+用原始查询向量和基础向量重新计算真实距离，再与真实 Top-K 的第
+<code>k</code>
+个距离阈值比较。这样既保留了距离阈值口径对等距候选的容忍性，又避免了被测系统输出距离偏高、偏低或
+<code>id / distance</code> 脱配时对 recall 的错误估计。</p>
+<p>对单个查询 <code>q</code>，记 ANN 返回的第 <code>i</code> 个候选为
+<code>a_i(q)</code>，记该候选重算后的真实距离为
+<code>d(q, a_i(q))</code>，记真实第 <code>k</code> 个近邻的精确距离为
+<code>d_k(q)</code>，则单查询的精确重算 recall 定义为：</p>
+<pre class="text"><code>recall_recompute@k(q) = (1 / k) * Σ_{i=1..k} 1[d(q, a_i(q)) &lt;= d_k(q)]</code></pre>
+<p>对全部查询集合 <code>Q</code>，最终报告的 recall 定义为：</p>
+<pre class="text"><code>recall_recompute@k = (1 / |Q|) * Σ_{q ∈ Q} recall_recompute@k(q)</code></pre>
+<p>其中 <code>1[·]</code> 是示性函数，条件成立记为 1，否则记为
+0。该定义既允许等距或近似等价候选，又不信任被测系统写回的距离，因此能同时避免
+<code>id</code> 交集带来的低估和距离阈值带来的高估。</p>
+<h4 id="实验证明">实验证明</h4>
+<p>我们构造了一种非常常见的情况来说明精确重算方式的优势：
+PQ是一种常见的向量量化方法，对向量进行量化后，通过使用非对称距离计算
+(ADC)，可以获得和真实距离差距很小的估计距离，规约得到一个大于最终k数量的候选集合，然后再通过计算完整距离来，将候选重排序得到最中topk。我们使用IVFPQ+rerank，同时令系统返回ADC估计的距离，用三种recall定义计算了recall并进行对比</p>
+<p>我们在SIFT100M，DEEP100M，SPACEV100M三个亿级数据集上进行了测试，结果如下</p>
+<figure>
+<img src="figures/pq_oracle_recall_at10_combined.png"
+alt="图 1：三种数据集上的 recall@10 oracle 对比" />
+<figcaption aria-hidden="true">图 1：三种数据集上的 recall@10 oracle
+对比</figcaption>
+</figure>
+<figure>
+<img src="figures/pq_oracle_recall_delta_combined.png"
+alt="图 2：相对重新计算真实距离 oracle 的 recall@10 差值" />
+<figcaption aria-hidden="true">图 2：相对重新计算真实距离 oracle 的
+recall@10 差值</figcaption>
+</figure>
+<p>idx交集略低于精确重算，证明距离相同的候选仍不可忽略；使用ADC距离和距离阈值比较发现recall降低非常严重；而精确重算路径和ivfflat的recall</p>
+<p>对 L2 距离，若量化误差为 <code>e = x - x_hat</code>，则 ADC 误差为
+<code>||q - x_hat||^2 - ||q - x||^2 = 2&lt;q - x, e&gt; + ||e||^2</code>。其中交叉项符号不定，但
+<code>||e||^2</code> 非负；当量化误差与查询残差近似不相关时，ADC
+距离倾向于高估真实距离。</p>
+<p>端到端实验也验证了这一点。SPACEV100M 上固定 <code>topk=10</code>，在
+<code>nprobe=32</code> 时，重新计算真实距离 oracle 的 recall@10 为
+0.9489，而直接用 ADC 距离和真实第 10 近邻阈值比较的 recall@10 只有
+0.7098。这说明在该场景下，信任 ADC
+距离会把大量真实正确结果误判为超出阈值，从而低估系统召回率。</p>
+<p>复现实验命令：</p>
+<p><code>CUDA_VISIBLE_DEVICES=1 software_testing/experiments/e2e_oracle/run_pq_oracle_experiment.sh</code>。</p>
+<h3 id="确定型规约算子的正确性测试">3.2 确定型规约算子的正确性测试</h3>
+<p>该部分测试精确 Top-K 策略。使用 CPU 排序结果或精确规约后端作为
+oracle，对不同 GPU 规约后端做差分测试。
+例如InSituANN种使用的两种精确规约算法 <code>cub block reduce</code> 和
+<code>warp reduce</code></p>
+<h4 id="确定性规约-top-k">确定性规约 Top-k</h4>
+<p>确定型规约的基本要求是：输出距离序列正确、等距候选处理合理、同一查询内无重复
+<code>id</code>，并且每个输出 <code>(id, distance)</code>
+都能回查到输入中的同一个候选。前两项主要对应 Faiss 和 cuVS
+常用的工程测试口径，最后一项是本文补充的来源一致性检查。</p>
+<p>因此，本文对确定型 Top-K
+规约使用三层检查：第一层比较距离序列是否在浮点容差内一致；第二层在非边界
+tie group 内放宽 <code>id</code>
+顺序，只要求返回合法等价候选；第三层回查每个输出项的 <code>id</code> 和
+<code>distance</code>
+是否确实来自同一个输入元素。前两层用于避免等距候选引起的误报，第三层用于检出
+<code>id / distance</code>
+配对脱配这类仅看距离序列时容易漏掉的实现错误。</p>
+<h4 id="实验">实验</h4>
+<p>为验证这组 oracle 的检出能力，本文构造了 6 个输出变体，其中 3
+个为合法输出，3 个为错误注入输出：</p>
+<ol type="1">
+<li><code>exact_match</code>：与参考结果完全一致的合法输出。</li>
+<li><code>cutoff_tie_alternative</code>：在最后一档 tie group
+中返回另一个等距候选，属于合法输出。</li>
+<li><code>tie_permutation</code>：只改变 tie group
+内候选顺序，属于合法输出。</li>
+<li><code>kv_mismatch_same_distance</code>：输出距离序列保持正确，但最后一个
+<code>id</code> 与 <code>distance</code> 来自不同候选，模拟
+<code>id / distance</code> 脱配。</li>
+<li><code>duplicate_idx</code>：输出中重复返回同一个
+<code>id</code>。</li>
+<li><code>wrong_id_near_distance</code>：错误 <code>id</code>
+的真实距离与参考距离接近，容易被宽松距离比较误判为正确。</li>
+</ol>
+<p>复现实验命令：<code>software_testing/experiments/deterministic_oracle/run_deterministic_oracle_experiment.sh</code>。</p>
+<p>实验结果如图 3 所示。三种检查对 3 个合法输出均 3/3 通过；但在 3
+个错误注入输出上，Faiss 风格和 cuVS 风格都只检出
+1/3，而来源一致性检查检出 3/3。说明宽松的 tie
+或距离容差规则适合避免误报，但不足以单独充当确定型 Top-K 规约的完整
+oracle；若要覆盖规约写回阶段的真实工程错误，还必须加入
+<code>(id, distance)</code> 来源一致性检查。</p>
+<figure>
+<img src="figures/deterministic_oracle_matrix.png"
+alt="图 3：确定型 Top-K oracle 对比" />
+<figcaption aria-hidden="true">图 3：确定型 Top-K oracle
+对比</figcaption>
+</figure>
+<h3 id="概率型规约算子的正确性测试">3.3 概率型规约算子的正确性测试</h3>
+<h4 id="tiered-reduce-规约算法">3.3.1 <code>tiered reduce</code>
+规约算法</h4>
+<p>本文关注的概率型规约算法只有
+<code>tiered reduce</code>。它按线程、线程块和全局输出三个层次逐层保留候选：每个局部单元先只保留
+<code>thread_k</code> 个候选，再在更高层继续合并，最终输出
+<code>global_k</code> 个结果。由于中间层会主动截断候选，真实 Top-K
+元素可能在局部阶段被提前丢弃，因此 <code>tiered reduce</code>
+的输出质量不能像确定型规约那样只用“是否完全等于 exact
+Top-K”来判断，而必须结合 recall 分析。</p>
+<p><code>tiered reduce</code> 的三个核心参数如下：<code>thread_k</code>
+表示每个局部扫描单元在中间层最多保留多少个候选；<code>local_k</code>
+表示每个候选来源提供的候选数量；<code>global_k</code> 表示最终需要输出的
+Top-K 大小。本文测试的 <code>tiered reduce</code> 结构可概括为：</p>
+<pre class="text"><code>每行由 4 个线程束分片处理
+  -&gt; 每个线程束保留 thread_k 个候选
+  -&gt; 最终线程束合并 4 * thread_k 个候选
+  -&gt; 输出 global_k 个结果</code></pre>
+<p>在该结构下，如果某个线程束中真实 Top-K 候选数量超过
+<code>thread_k</code>，超过预算的部分会在局部阶段被永久丢弃，后续合并无法恢复。这正是
+<code>tiered reduce</code> 与确定型规约的根本区别。</p>
+<h4 id="tiered-reduce-的理论-recall">3.3.2 <code>tiered reduce</code>
+的理论 recall</h4>
+<p>为了判断 <code>tiered reduce</code> 的 recall
+下降是否符合算法预期，本文引入一个简化概率模型。参考《Top-k Query
+Evaluation with Probabilistic
+Guarantees》，我们假设每个候选距离独立采样自连续
+<code>均匀分布(0,1)</code>，并且候选距离大小与其落入 4
+个线程束的位置独立。在这一假设下，全局真实 Top-<code>K</code> 在 4
+个线程束中的分布可用多项分布建模。</p>
+<p>本文固定 <code>K=20</code>。设 20 个真实近邻分别落入 4
+个线程束中的数量为 <code>(X1, X2, X3, X4)</code>，则有：</p>
+<pre class="text"><code>(X1, X2, X3, X4) ~ Multinomial(20; 1/4, 1/4, 1/4, 1/4)
+recall@20 = (min(X1, thread_k) + min(X2, thread_k)
+            + min(X3, thread_k) + min(X4, thread_k)) / 20</code></pre>
+<p>因此，固定 <code>K=20</code> 后，理论期望 recall 只由
+<code>thread_k</code> 决定。本文使用的四个理论值为：</p>
+<table>
+<thead>
+<tr>
+<th><code>thread_k</code></th>
+<th>理论 <code>E[recall@20]</code></th>
+<th>实测合法基线均值</th>
+<th>解释</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>0.1997</td>
+<td>0.1993</td>
+<td>每个线程束最多保留 1 个，强截断</td>
+</tr>
+<tr>
+<td>2</td>
+<td>0.3942</td>
+<td>0.3946</td>
+<td>每个线程束最多保留 2 个，仍明显丢候选</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.7331</td>
+<td>0.7338</td>
+<td>局部预算接近平均负载，但热点线程束仍会丢失</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.9880</td>
+<td>0.9897</td>
+<td>大多数随机样例接近完整保留</td>
+</tr>
+</tbody>
+</table>
+<p>这个模型的作用不是替代实验，而是给 <code>tiered reduce</code> 的正常
+recall 损失提供一个可解释的参考边界。如果实验结果接近理论值，说明 recall
+下降主要来自 <code>thread_k</code>
+截断本身；如果显著低于理论值，则说明实现或输出可能存在异常。</p>
+<h4 id="实验验证">3.3.3 实验验证</h4>
+<p>本文的实验分为两组。第一组是扩大规模测试，用于检查 GPU
+<code>tiered reduce</code> 输出是否与同一策略的 CPU
+参考实现一致；第二组是固定 <code>K=20</code>
+的错误注入实验，用于观察合法输出和异常输出相对理论 recall
+期望线的差异。</p>
+<p>扩大版 GPU 实验只检查 <code>tiered reduce</code>，覆盖 210
+个配置：</p>
+<pre class="text"><code>后端: tiered reduce
+thread_k: 1, 2, 4, 8, 16, 32, 64
+查询行数: 1 .. 1024
+候选来源数: 33 .. 2048
+local_k: 7 .. 64
+global_k: 4 .. 64</code></pre>
+<p>实验结果显示，所有配置的来源不一致数量和策略不一致数量均为 0，说明
+GPU <code>tiered reduce</code> 与 CPU
+参考实现一致。与此同时，<code>recall_at_k</code> 的最小值为
+0.03125，最大值为 1.0，说明在激进 <code>thread_k</code>
+下确实存在明显候选丢失，但这种损失来自 <code>tiered reduce</code>
+的中间层截断，而不是实现错误。</p>
+<p>在固定 <code>K=20</code>
+的错误注入实验中，我们进一步构造合法输出变体和错误注入变体，并将它们与理论期望线比较。结果如图
+4 所示：合法变体整体贴近理论线，说明理论模型能够解释
+<code>tiered reduce</code> 策略本身的 recall
+损失；错误注入变体则系统性低于理论线，说明当输出明显偏离该期望边界时，可以将其视为异常信号，而不是简单归因于概率型截断。</p>
+<figure>
+<img src="figures/prob_k20_recall_by_variant.png" alt="alt text" />
+<figcaption aria-hidden="true">alt text</figcaption>
+</figure>
+<p>在 <code>epsilon=1%</code> 的质量阈值下，即要求
+<code>recall_at_k &gt;= 0.99</code>，固定 <code>K=20</code>
+的概率模型和实验都表明 <code>thread_k=8</code> 已经接近该阈值，但更小的
+<code>thread_k</code>
+会带来明显质量损失。因此若最终系统需要更保守的质量下界，应继续结合扩大规模测试和性能测试选择更大的保留预算。</p>
+<h3 id="规约算子的性能测试">3.4 规约算子的性能测试</h3>
+<p>性能测试的目标不是再次判定正确性，而是回答两个策略选择问题：第一，在
+<code>tiered reduce</code>
+内部，<code>thread_k / local_k / global_k</code>
+如何选择；第二，在候选矩阵规模变化时，<code>warp reduce</code>、<code>tiered reduce</code>
+和 <code>cub_block reduce</code>
+三种规约实现分别在哪些情况下最合适。</p>
+<p>本节包含两组性能实验。第一组扩大 <code>tiered reduce</code>
+的参数空间，重点分析 recall
+和吞吐之间的帕累托边界；第二组在较小但统一的参数空间中比较三种后端，用于判断精确规约和概率型规约的适用区域。</p>
+<p><code>tiered reduce</code> 扩大实验覆盖空间如下：</p>
+<pre class="text"><code>查询行数: 64, 256, 1024, 2048
+候选来源数: 64, 256, 1024
+local_k: 16, 24, 32, 64, 96, 128, 192, 256
+global_k: 32, 64, 128, 256
+thread_k: 4, 6, 8, 12, 14, 16, 20, 24, 28, 32, 40, 48, 54, 64, 80, 96, 112, 128
+后端: tiered reduce</code></pre>
+<p>参数组合需要满足： -
+<code>local_k &lt;= global_k</code>，否则每个来源保留的候选超过最终输出规模
+- <code>thread_k &lt;= local_k</code>，否则线程层保留预算没有实际作用；
+- <code>global_k &lt;= 4 * thread_k</code>：当前
+<code>tiered reduce</code> 使用 4
+个线程束分区，中间层最多向最终合并阶段传递 <code>4 * thread_k</code>
+个候选，无法填满最终 Top-K</p>
+<p>经过过滤后，实验得到 607 行有效性能数据。</p>
+<p>主要指标包括：延迟、每秒查询数、单位时间处理的候选数量、recall@k，以及在
+recall-吞吐平面上的帕累托边界。</p>
+<h4 id="tiered-内部参数选择">3.4.1 Tiered 内部参数选择</h4>
+<p>图 5 按 <code>global_k</code>
+分为四个子图，每个子图中不同颜色表示不同查询行数。横轴为
+<code>1 - recall@k</code>，使用对数坐标，越靠右表示 recall
+越高；纵轴为单位时间处理的候选数量，越高表示吞吐越好。每条线只连接对应查询行数下的帕累托最优点，点旁标注
+<code>local_k / thread_k</code>。因此，图中位于右上方的点代表更好的质量-性能折中。</p>
+<figure>
+<img src="figures/tiered_threadk_recall_throughput.png"
+alt="tiered reduce recall-throughput" />
+<figcaption aria-hidden="true">tiered reduce
+recall-throughput</figcaption>
+</figure>
+<p>从图中可以看出，<code>thread_k</code> 是最主要的质量旋钮。较小的
+<code>thread_k</code> 能提高吞吐，但会带来明显 recall 损失；随着
+<code>thread_k</code>
+增大，曲线迅速向右移动，说明候选丢失减少，但吞吐会逐步下降。这个趋势在
+<code>global_k=64/128/256</code> 时尤其清楚：当最终需要保留的 Top-K
+变大时，线程层也必须保留更多候选，否则真实 Top-K
+更容易在中间层被截断。</p>
+<p><code>global_k</code> 越大，达到高 recall 所需的
+<code>thread_k</code>
+越大。实验中较稳定的经验选择是：<code>global_k=32</code> 时，高 recall
+通常在 <code>thread_k=16~20</code> 附近达到；<code>global_k=64</code>
+时，需要 <code>thread_k=24~32</code>；<code>global_k=128</code> 时，需要
+<code>thread_k=48~54</code>；<code>global_k=256</code> 时，需要
+<code>thread_k=80~96</code>。这与
+<code>global_k &gt; 4 * thread_k</code> 的结构约束一致：最终 Top-K
+越大，中间层每个线程束的保留预算也必须同步增大。</p>
+<p><code>local_k</code> 的作用主要体现在吞吐和可用预算上。较大的
+<code>local_k</code> 增加每个查询的候选宽度，使 GPU
+并行度更充分，因此在大多数高吞吐帕累托点上会出现
+<code>local_k=64/128/256</code>。但 <code>local_k</code>
+变大并不会自动提高 recall；如果 <code>thread_k</code> 不随之增加，真实
+Top-K 仍可能在局部阶段丢失。因此参数选择应优先用 <code>global_k</code>
+确定最低 <code>thread_k</code>，再在满足 recall 约束的点中选择吞吐最高的
+<code>local_k</code>。</p>
+<p>按图 5 的结果，本文给出的 <code>tiered reduce</code>
+参数选择规则如下：若只追求吞吐，可选择每条曲线左上侧的较小
+<code>thread_k</code>；若要求 <code>recall@k</code> 接近 1，应选择每个
+<code>global_k</code>
+子图中最右侧的帕累托点。具体而言，<code>global_k=32/64/128/256</code>
+的高 recall 推荐配置分别落在 <code>thread_k=20/28~32/48~54/80~96</code>
+附近。</p>
+<h4 id="三种后端的适用区域">3.4.2 三种后端的适用区域</h4>
+<p>后端对比时，每个输入形状先在各后端内选择吞吐最高的配置，再比较三者的
+<code>items_per_ms</code>。54 个输入形状的胜出统计如下：</p>
+<table>
+<colgroup>
+<col style="width: 22%" />
+<col style="width: 37%" />
+<col style="width: 25%" />
+<col style="width: 15%" />
+</colgroup>
+<thead>
+<tr>
+<th>后端</th>
+<th>胜出输入形状数</th>
+<th>主要区域</th>
+<th>解释</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tiered reduce</code></td>
+<td>48</td>
+<td>候选宽度=512、8192、32768，以及大多数候选宽度=2048 样例</td>
+<td>小队列、固定 4 个线程束分层保留，内存访问和局部 merge 成本低</td>
+</tr>
+<tr>
+<td><code>cub_block reduce</code></td>
+<td>6</td>
+<td>候选宽度=2048 的部分中等规模样例</td>
+<td>基于 CUB 的块级排序在中等宽度、精确 Top-K 场景下更稳定</td>
+</tr>
+<tr>
+<td><code>warp reduce</code></td>
+<td>0</td>
+<td>本轮测试未胜出</td>
+<td>单线程束聚合在候选宽度变大时吞吐不足</td>
+</tr>
+</tbody>
+</table>
+<p>按候选宽度划分，<code>候选宽度=512</code> 时全部由
+<code>tiered</code> 胜出；<code>候选宽度=2048</code> 时
+<code>cub_block</code> 胜出 6 个输入形状、<code>tiered</code> 胜出 12
+个输入形状；<code>候选宽度=8192</code> 和 <code>32768</code> 时全部由
+<code>tiered</code> 胜出。相对 <code>warpsort</code>，胜出的
+<code>tiered</code> 配置加速比范围为 2.391x 到 128.534x，平均
+33.725x；胜出的 <code>cub_block</code> 配置加速比范围为 4.950x 到
+48.751x，平均 21.574x。</p>
+<p>需要注意，<code>warpsort</code> 和 <code>cub_block</code>
+是精确后端，<code>recall_at_k</code> 通常为 1；<code>tiered</code>
+是概率型后端，可能用 recall
+损失换吞吐。因此后端选择不能只看吞吐。如果业务要求精确 Top-K，应优先在
+<code>warpsort</code> 和 <code>cub_block</code> 中选择；如果允许近似
+Top-K，并且 recall 约束可由 <code>thread_k</code> 满足，则
+<code>tiered</code> 在大多数候选宽度上是更好的性能选择。</p>
+<p>图 7 展示三种后端在不同候选宽度和 <code>global_k</code>
+下的胜出区域。图 8 展示三种后端的吞吐趋势，说明候选宽度增大后 tiered
+的相对优势更加明显。</p>
+<h4 id="性能测试结论">3.4.3 性能测试结论</h4>
+<p>本轮性能测试给出的选择规则如下：</p>
+<ol type="1">
+<li><code>tiered reduce</code> 内部参数：<code>global_k</code>
+越大，达到高 recall 所需的 <code>thread_k</code>
+越大；<code>global_k=32/64/128/256</code> 时，高 recall 推荐的
+<code>thread_k</code> 约为 <code>20/28~32/48~54/80~96</code>。</li>
+<li><code>local_k</code> 主要影响候选宽度和 GPU 并行度；较大的
+<code>local_k</code> 往往提高吞吐，但必须配合足够的
+<code>thread_k</code> 才能避免中间层丢失真实 Top-K。</li>
+<li>参数选择不应只看最快点，而应在
+recall-吞吐帕累托边界上选择满足质量约束的最高吞吐配置。</li>
+<li>后端选择：允许近似时，大多数输入形状选择
+<code>tiered reduce</code>；要求精确结果时，中等宽度优先试
+<code>cub_block reduce</code>，小规模或接口简单场景可保留
+<code>warp reduce</code> 作为基线。</li>
+</ol>
+<h2 id="测试用例与实验设计">4. 测试用例与实验设计</h2>
+<p>基础测试空间：</p>
+<pre class="text"><code>batch_size: 8, 16, 32, 64, 128, 256, 512, 1024
+len: 512, 2048, 8192, 32768, 65536, 131072, 262144
+k: 8, 16, 32, 64, 128, 256, 512, 1024</code></pre>
+<p>概率型规约参数：</p>
+<pre class="text"><code>thread_k: 1, 2, 4, 8, 16, 32, 64
+查询行数: 1, 7, 64, 128, 257, 1024
+候选来源数: 33, 127, 256, 511, 1024, 2048
+local_k: 7, 8, 16, 32, 64
+global_k: 4, 8, 16, 32, 64</code></pre>
+<p>课程作业中不需要穷举全部组合，而是采用有限测试预算：先覆盖边界和代表性规模，再对发现风险的区域加强采样。</p>
+<h2 id="参考论文与本文迁移">5. 参考论文与本文迁移</h2>
+<p>本文参考论文为 Theobald、Weikum 和 Schenkel 的《Top-k Query
+Evaluation with Probabilistic Guarantees》。该论文研究 TA-sorted
+的概率型近似版本：TA-sorted 是一种按多个有序列表逐步访问候选并维护 Top-K
+阈值的查询算法；<code>epsilon</code>
+表示可接受的质量损失阈值。当一个候选继续进入真实 Top-K 的概率低于
+<code>epsilon</code> 时，可以丢弃该候选或提前剪枝。论文用
+precision、recall、rank distance、score error 与 sorted accesses / time
+/ memory 共同评价质量和效率，其中 precision
+表示返回结果中正确结果的比例，rank distance 表示排序位置偏差，score
+error 表示分数或距离误差，sorted accesses 表示对有序列表的访问次数。</p>
+<p>本文与该论文的对象不同：《Top-k Query Evaluation with Probabilistic
+Guarantees》关注多维索引列表上的查询处理，而本文关注 GPU Top-K
+规约算子。但二者共享同一个测试问题：近似 Top-K
+允许候选丢失，测试不能只判
+精确相等，而要区分“实现错误”和“算法策略造成的质量损失”。因此本文将该论文的思想迁移为：</p>
+<table>
+<colgroup>
+<col style="width: 44%" />
+<col style="width: 55%" />
+</colgroup>
+<thead>
+<tr>
+<th>《Top-k Query Evaluation with Probabilistic Guarantees》</th>
+<th>本文对应</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>候选通过概率低则剪枝</td>
+<td><code>thread_k</code> 预算导致中间层候选截断</td>
+</tr>
+<tr>
+<td><code>epsilon</code> 控制可接受误删风险</td>
+<td><code>epsilon=1%</code> 控制可接受 recall 损失</td>
+</tr>
+<tr>
+<td>precision / recall / rank distance 和 score error</td>
+<td><code>recall_at_k</code>、<code>missing_count</code>、<code>idx_recall_at_k</code>、距离序列误差</td>
+</tr>
+<tr>
+<td>sorted accesses / time / memory</td>
+<td>GPU 延迟、吞吐率、加速比</td>
+</tr>
+<tr>
+<td>精确 TA-sorted 基线</td>
+<td>exact Top-K oracle 与 CPU policy oracle</td>
+</tr>
+</tbody>
+</table>
+<p>本文的创新点在于把这种概率型 Top-K 质量评价从数据库索引扫描迁移到 GPU
+分层规约：先证明 GPU <code>tiered</code> 与 CPU policy oracle
+完全一致，再单独评估 <code>thread_k</code> 截断带来的 recall
+损失和性能收益。</p>
+<h2 id="小组分工">6. 小组分工</h2>
+<p>本项目分工采用“问题定义 + 方法设计 + 实验验证 +
+文档展示”的方式组织。中期阶段各成员贡献如下。</p>
+<table>
+<colgroup>
+<col style="width: 21%" />
+<col style="width: 35%" />
+<col style="width: 42%" />
+</colgroup>
+<thead>
+<tr>
+<th>成员</th>
+<th>主要分工</th>
+<th>已完成内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>刘宗熹</td>
+<td>题目确定、整体技术路线、测试环境、概率型规约测试、实验结果整理</td>
+<td>确定从 InSituANN 中抽取
+<code>近似检索召回率、精确规约正确性、概率型规约质量损失、性能收益权衡</code>
+的作业主线；梳理异构向量检索系统流程和 GPU Top-K 风险；搭建 GPU
+性能测试与测试运行环境；完成 <code>tiered</code> CPU/GPU policy
+oracle、扩大规模测试、<code>thread_k</code>
+扫描、错误注入实验和概率模型实验；整理第三、四部分报告框架</td>
+</tr>
+<tr>
+<td>戴思颖</td>
+<td>ANN recall oracle
+调研、系统级质量指标、重新计算真实距离方法、反例说明、报告与展示材料整理</td>
+<td>调研 Faiss、cuVS、ann-benchmarks 中 recall@k 的常见计算方式；比较 id
+交集、距离阈值和重新计算真实距离三种 oracle 的优缺点；提出对 ANN 返回 id
+重新计算真实距离的方案；构造或整理 recall 口径反例，说明只看 id
+或只信任输出距离的不足；完成第一部分报告文字和展示材料中 recall oracle
+相关页面</td>
+</tr>
+<tr>
+<td>郑允一</td>
+<td>确定型规约测试调研、Faiss/cuVS Top-K 测试口径、id / distance
+脱配负例、测试用例整理</td>
+<td>调研 Faiss/cuVS 对 KNN 和 Top-K 输出的工程判定方式；整理 tie
+group、浮点容差和 id 顺序放宽规则；参与构造 cutoff 附近 id / distance
+脱配错误注入负例；补充来源一致性检查的必要性说明；完成第二部分报告材料、测试用例表和展示材料中确定型规约
+oracle 相关页面</td>
+</tr>
+</tbody>
+</table>
+<h2 id="结论">7. 结论</h2>
+<p>本文将向量数据库系统测试从传统功能验证推进到“召回质量、算子正确性、概率型误差和性能收益”的联合评估。相比通用深度学习算子测试，本文更关注
+GPU Top-K 分层规约的内部结构风险；相比单纯性能调优，本文把候选丢失和
+recall
+损失作为一等指标纳入测试框架。这使得测试结果不仅能判断某个算子是否通过，还能回答它在什么输入范围内可靠、什么时候更快、什么时候不应被选择。</p>
+</body>
+</html>
